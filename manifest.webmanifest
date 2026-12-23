@@ -1,0 +1,18 @@
+{
+  "name": "বাইতুস সালাম জামে মসজিদ — আয়-ব্যয়ের হিসাব",
+  "short_name": "বাইতুস সালাম মসজিদ",
+  "description": "রামজীবন, মন্ডলপাড়া, সদর, লালমনিরহাট — স্বচ্ছ আয়-ব্যয়ের হিসাব, নথি সংরক্ষণ, নামাজের সময় ও যাকাত ক্যালকুলেটর।",
+  "lang": "bn",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f7f5",
+  "theme_color": "#0e5a3e",
+  "icons": [
+    {
+      "src": "assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
