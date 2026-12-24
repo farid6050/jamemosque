@@ -3084,5 +3084,201 @@ footer.site-footer {
   .pt-edit-head, .pt-edit-row { grid-template-columns: 58px 1fr 1fr 1fr; gap: 4px; }
   .inote-inner { padding: 16px 14px 14px; }
   .inote-arabic { font-size: 1.25rem; }
-  .prayer-chip span.pc-label { display: inline; font-size: 0.78rem; }
+  .prayer-chip span.pc-label { display: inline; font-size: 0.78rem; white-space: normal; text-align: left; }
+  .topbar-actions { flex-wrap: wrap; justify-content: flex-end; }
 }
+
+/* ---------- Dashboard Header Wrapper, Rich Topbar Waqt Chip & Hero Edit Button ---------- */
+#dashHeaderWrap[hidden] {
+  display: none !important;
+}
+
+.prayer-chip {
+  text-align: left;
+  line-height: 1.3;
+}
+
+.hero-edit-btn {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(7, 28, 20, 0.68);
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  transition: background 0.18s, transform 0.15s;
+}
+
+.hero-edit-btn:hover {
+  background: rgba(14, 90, 62, 0.92);
+  transform: translateY(-1px);
+}
+
+.prayer-edit-icon {
+  min-width: 38px;
+  height: 38px;
+  font-size: 1.05rem;
+  padding: 0;
+  border-color: var(--line-strong);
+  background: var(--green-soft);
+  color: var(--green-ink);
+}
+
+.pt-edit-row input:disabled,
+.pt-edit-row select:disabled {
+  opacity: 0.58;
+  background: var(--surface-alt);
+  cursor: not-allowed;
+}
+
+/* ---------- Photo Gallery ---------- */
+.gallery-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.gallery-admin-card {
+  margin-bottom: 16px;
+  border-style: dashed;
+  border-color: var(--gold, #a97b22);
+}
+
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.gallery-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.05));
+  transition: transform 0.16s, box-shadow 0.16s;
+}
+
+.gallery-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.gallery-card.pending {
+  border-color: rgba(169, 123, 34, 0.55);
+}
+
+.gallery-thumb {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: var(--surface-alt);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.gallery-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.25s ease;
+}
+
+.gallery-card:hover .gallery-thumb img {
+  transform: scale(1.03);
+}
+
+.gallery-badge.pending {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(169, 123, 34, 0.94);
+  color: #fff;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.gallery-meta {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+
+.gallery-meta strong {
+  font-size: 0.92rem;
+  line-height: 1.35;
+}
+
+.gallery-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.btn.danger {
+  color: #b42318;
+  border-color: rgba(180, 35, 24, 0.35);
+  background: rgba(180, 35, 24, 0.08);
+}
+
+.btn.danger:hover {
+  background: rgba(180, 35, 24, 0.16);
+}
+
+.sql-helper {
+  margin-top: 6px;
+}
+
+.sql-helper summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--green-ink);
+}
+
+.sql-code {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #0d1d16;
+  color: #d9f3e7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+@media (max-width: 680px) {
+  .topbar .prayer-chip {
+    width: 100%;
+    justify-content: center;
+    text-align: center;
+  }
+  .gallery-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+  }
+}
+

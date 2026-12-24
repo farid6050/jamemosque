@@ -13,6 +13,7 @@
   const THEME_KEY = "baitus_salam_theme";
   const PRAYER_CUSTOM_KEY = "baitus_salam_prayer_custom_v1";
   const HIJRI_OFFSET_KEY = "baitus_salam_hijri_offset_v1";
+  const GALLERY_PENDING_KEY = "baitus_salam_gallery_pending_v1";
   const GOV = "সরকারি অনুদান";
   const MEMBER_LABEL = "মুসল্লি মাসিক চাঁদা";
   const MS = ["জানু", "ফেব্রু", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টে", "অক্টো", "নভে", "ডিসে"];
@@ -50,7 +51,7 @@
 
   function norm() {
     Object.assign(S, FIX);
-    ["entries", "staff", "committee", "assets", "donate", "docs", "subs", "folders", "members", "pays"].forEach(k => {
+    ["entries", "staff", "committee", "assets", "donate", "docs", "subs", "folders", "members", "pays", "gallery"].forEach(k => {
       if (!Array.isArray(S[k])) S[k] = [];
     });
     if (S.docs.length) {
@@ -101,6 +102,9 @@
   let previewOccasion = ""; // "" (auto) | occasion id | "none"
   let welcomePopupShown = false;
   let activeNoteOffset = 0;
+  let galleryRemote = [];
+  let galleryRemoteReady = false; // true when Supabase public.gallery table exists
+  let galleryLoading = false;
 
   /* ---------- DOM Helpers ---------- */
   const $ = id => document.getElementById(id);
@@ -268,8 +272,8 @@
   }
 
   function detectOccasion(date = new Date()) {
-    if (previewOccasion === "none") return null;
-    if (previewOccasion && IC.OCCASIONS && IC.OCCASIONS[previewOccasion]) {
+    if (edit && previewOccasion === "none") return null;
+    if (edit && previewOccasion && IC.OCCASIONS && IC.OCCASIONS[previewOccasion]) {
       return IC.OCCASIONS[previewOccasion];
     }
     const hp = getHijriParts(date);
@@ -629,7 +633,7 @@
     if (current) {
       statusTitle = `এখন ${current.gen} ওয়াক্ত চলছে (${current.endFull} পর্যন্ত)`;
       statusSub = `ওয়াক্ত শেষ হলে ${next.gen} ওয়াক্ত শুরু ${next.startFull} টায় · বাকি ${remText}`;
-      chipText = `${current.name} চলছে · ${current.endLabel} পর্যন্ত`;
+      chipText = `এখন ${current.gen} ওয়াক্ত চলছে — ${current.endLabel} পর্যন্ত · বাকি ${remText}`;
     } else {
       const afterText = (nowMin >= hhmmToMin(prayers[4].endHHMM) && nowMin < prayers[0].start)
         ? "এশার ওয়াক্ত শেষ হয়েছে"
@@ -638,7 +642,7 @@
           : "পরবর্তী ওয়াক্তের অপেক্ষায়";
       statusTitle = `${afterText} · এরপর ${next.gen} ওয়াক্ত শুরু ${next.startFull} টায়`;
       statusSub = `${next.name} শুরু হতে বাকি ${remText}`;
-      chipText = `${next.name} শুরু: ${next.label}`;
+      chipText = `${next.name} শুরু: ${next.label} · বাকি ${remText}`;
     }
 
     // Also provide 6-slot list (5 prayers + sunrise) for the Prayer Times card
@@ -663,73 +667,99 @@
 
   function openPrayerEditModal() {
     const pt = calcPrayerTimes(new Date());
+    const isAdmin = !!edit;
     const rows = pt.prayers.map(p => ({
       id: p.id,
       name: p.name,
-      start: h("input", { type: "time", value: p.startHHMM }),
-      end: h("input", { type: "time", value: p.endHHMM }),
+      start: h("input", { type: "time", value: p.startHHMM, disabled: !isAdmin }),
+      end: h("input", { type: "time", value: p.endHHMM, disabled: !isAdmin }),
       jamaat: h("input", { type: "time", value: p.jamaatHHMM || "" })
     }));
-    const sunriseIn = h("input", { type: "time", value: pt.sunriseHHMM });
-    const hijriOffSel = h("select", {},
+    const sunriseIn = h("input", { type: "time", value: pt.sunriseHHMM, disabled: !isAdmin });
+    const hijriOffSel = h("select", { disabled: !isAdmin },
       [[-2, "−২ দিন"], [-1, "−১ দিন (বাংলাদেশ ডিফল্ট)"], [0, "০ (সৌদি/উম্মুল কুরা)"], [1, "+১ দিন"], [2, "+২ দিন"]].map(([v, l]) =>
         h("option", { value: String(v), selected: getHijriOffset() === v }, l)
       )
     );
 
     const grid = h("div", { class: "pt-edit-grid" },
-      h("div", { class: "pt-edit-head" }, h("span", {}, "ওয়াক্ত"), h("span", {}, "শুরু"), h("span", {}, "শেষ"), h("span", {}, "জামাত (ঐচ্ছিক)")),
+      h("div", { class: "pt-edit-head" }, h("span", {}, "ওয়াক্ত"), h("span", {}, "শুরু"), h("span", {}, "শেষ"), h("span", {}, "জামাত")),
       ...rows.map(r => h("div", { class: "pt-edit-row" }, h("strong", {}, r.name), r.start, r.end, r.jamaat)),
       h("div", { class: "pt-edit-row" }, h("strong", {}, "সূর্যোদয়"), sunriseIn, h("span", { class: "nm", style: "grid-column:span 2;align-self:center" }, "ফজর শেষের সূচক"))
     );
 
-    const resetBtn = h("button", { type: "button", class: "btn sm", onclick: () => {
+    const resetBtn = isAdmin ? h("button", { type: "button", class: "btn sm", onclick: () => {
       resetCustomPrayerTimes();
       setHijriOffset(-1);
-      if (edit) save();
-      else render();
+      save();
       document.querySelectorAll(".mdl").forEach(m => m.remove());
       toast("লালমনিরহাটের স্বয়ংক্রিয় ডিফল্ট সময় ফিরিয়ে আনা হয়েছে ✓");
-    } }, "↺ ডিফল্ট সময়ে ফিরুন");
+    } }, "↺ ডিফল্ট সময়ে ফিরুন") : "";
 
-    modal("নামাজের সময় পরিবর্তন (যে কেউ পরিবর্তন করতে পারবেন)", [
-      h("p", { class: "sub-note", style: "margin:0" }, "এশার শেষ সময় রাত ১২:৩০ (00:30) বা সুবিধামতো নির্ধারণ করুন। পরিবর্তন সাথে সাথেই ওপরে ও সময়সূচিতে আপডেট হবে।"),
-      grid,
-      h("label", { class: "fl mt-12" }, "হিজরি তারিখ সমন্বয় (চাঁদ দেখা অনুযায়ী)", hijriOffSel),
+    const bodyNodes = [
+      h("p", { class: "sub-note", style: "margin:0" },
+        isAdmin
+          ? "এডমিন মোড: ওয়াক্তের শুরু, শেষ, জামাত, সূর্যোদয় ও হিজরি তারিখ সবই পরিবর্তন করতে পারবেন।"
+          : "এই মসজিদের জামাতের সময় ঠিক করুন। (শুরু, শেষ, সূর্যোদয় ও হিজরি সমন্বয় শুধু এডমিন পরিবর্তন করতে পারবেন।)"
+      ),
+      grid
+    ];
+    if (isAdmin) {
+      bodyNodes.push(h("label", { class: "fl mt-12" }, "হিজরি তারিখ সমন্বয় (চাঁদ দেখা অনুযায়ী)", hijriOffSel));
+    }
+    bodyNodes.push(
       h("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap" },
-        resetBtn,
-        h("span", { class: "nm", style: "font-size:0.8rem" }, edit ? "এডমিন মোড: সবার জন্য ডেটাবেসে সেভ হবে" : "এই ডিভাইসে তাৎক্ষণিক সংরক্ষণ হবে")
+        resetBtn || h("span", {}),
+        h("span", { class: "nm", style: "font-size:0.8rem" }, isAdmin ? "এডমিন মোড: সবার জন্য ডেটাবেসে সেভ হবে" : "জামাতের সময় এই ডিভাইসে সংরক্ষণ হবে")
       )
-    ], "সংরক্ষণ করুন", () => {
-      const customObj = { sunrise: { start: sunriseIn.value || pt.sunriseHHMM } };
-      for (const r of rows) {
-        if (!r.start.value || !r.end.value) return `${r.name} এর শুরু ও শেষের সময় দিন।`;
-        customObj[r.id] = { start: r.start.value, end: r.end.value, jamaat: r.jamaat.value || "" };
-      }
-      saveCustomPrayerTimes(customObj);
-      setHijriOffset(Number(hijriOffSel.value));
-      if (edit) {
+    );
+
+    modal(isAdmin ? "নামাজের সময় পরিবর্তন (এডমিন)" : "মসজিদের জামাতের সময় ঠিক করুন", bodyNodes, "সংরক্ষণ করুন", () => {
+      const prevCustom = loadCustomPrayerTimes() || {};
+      const customObj = Object.assign({}, prevCustom);
+      if (isAdmin) {
+        customObj.sunrise = { start: sunriseIn.value || pt.sunriseHHMM };
+        for (const r of rows) {
+          if (!r.start.value || !r.end.value) return `${r.name} এর শুরু ও শেষের সময় দিন।`;
+          customObj[r.id] = { start: r.start.value, end: r.end.value, jamaat: r.jamaat.value || "" };
+        }
+        saveCustomPrayerTimes(customObj);
+        setHijriOffset(Number(hijriOffSel.value));
         save();
       } else {
+        for (const r of rows) {
+          const orig = pt.prayers.find(p => p.id === r.id);
+          const prevRow = (prevCustom && prevCustom[r.id]) || {};
+          customObj[r.id] = {
+            start: prevRow.start || (orig ? orig.startHHMM : r.start.value),
+            end: prevRow.end || (orig ? orig.endHHMM : r.end.value),
+            jamaat: r.jamaat.value || ""
+          };
+        }
+        saveCustomPrayerTimes(customObj);
         render();
-        toast("নামাজের সময় সফলভাবে পরিবর্তন হয়েছে ✓");
+        toast("মসজিদের জামাতের সময় সংরক্ষণ হয়েছে ✓");
       }
     });
   }
 
-  /* ---------- Theme Handling ---------- */
+  /* ---------- Theme Handling (Automatic for Public) ---------- */
   function getTheme() {
+    if (!edit) return "auto";
     try { return localStorage.getItem(THEME_KEY) || "auto"; } catch (_) { return "auto"; }
   }
 
   function applyTheme(t) {
-    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+    if (edit && (t === "light" || t === "dark")) document.documentElement.setAttribute("data-theme", t);
     else document.documentElement.removeAttribute("data-theme");
-    try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
+    if (edit) {
+      try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
+    }
   }
-  applyTheme(getTheme());
+  document.documentElement.removeAttribute("data-theme");
 
   function cycleTheme() {
+    if (!edit) return;
     const cur = getTheme();
     const isDarkNow = cur === "dark" || (cur === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
     const next = isDarkNow ? "light" : "dark";
@@ -1080,6 +1110,7 @@
       ["dash", "ড্যাশবোর্ড"],
       ["home", "হিসাব ও রিপোর্ট"],
       ["doc", "নথি (" + bn(S.folders.reduce((s, f) => s + f.files.length, 0)) + ")"],
+      ["gallery", "গ্যালারি"],
       ["asset", "সম্পদ"],
       ["team", "স্টাফ ও কমিটি"],
       ["don", "ডোনেশন"],
@@ -1096,8 +1127,12 @@
     if (v === "subs" && !(S.subsPublic || edit)) v = "dash";
     if (v === "edit" && !edit) v = "dash";
     view = v;
+    const isDash = v === "dash";
+    const heroWrap = $("dashHeaderWrap");
+    if (heroWrap) heroWrap.hidden = !isDash;
     document.querySelectorAll("section[data-v]").forEach(s => { s.hidden = s.dataset.v !== v; });
     document.querySelectorAll("#nav button").forEach(b => b.setAttribute("aria-current", String(b.dataset.v === v)));
+    if (v === "gallery") renderGallery();
     if (shouldScroll) window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -2039,7 +2074,7 @@
     memList();
   }
 
-  /* ---------- Prayer Times & About (Zakat calculator removed per request) ---------- */
+  /* ---------- Prayer Times & About ---------- */
   function renderAboutPrayer() {
     const ab = $("aboutText");
     if (ab) ab.textContent = S.about || "বাইতুস সালাম জামে মসজিদ — রামজীবন, মন্ডলপাড়া, সদর, লালমনিরহাট। মসজিদের আয়-ব্যয়ের হিসাব জনসাধারণের সামনে স্বচ্ছভাবে তুলে ধরার জন্য এই অনলাইন পোর্টালটি পরিচালিত হয়।";
@@ -2053,7 +2088,12 @@
             h("strong", { style: "font-size:1.05rem" }, "নামাজের সময়সূচি (লালমনিরহাট সদর)"),
             h("span", { class: "nm" }, `${dmy(new Date())} · `, hijriDualNode(new Date()))
           ),
-          h("button", { class: "btn sm primary pill", onclick: openPrayerEditModal }, "✎ সময় পরিবর্তন করুন")
+          h("button", {
+            class: "icon-btn prayer-edit-icon",
+            onclick: openPrayerEditModal,
+            title: edit ? "নামাজের সময় সম্পাদনা করুন" : "জামাতের সময় ঠিক করুন",
+            "aria-label": edit ? "নামাজের সময় সম্পাদনা করুন" : "জামাতের সময় ঠিক করুন"
+          }, "✎")
         ),
         h("div", { class: "waqt-live-inline" },
           h("span", { class: "waqt-pulse" }),
@@ -2071,13 +2111,367 @@
             s.isCurrent ? h("span", { class: "p-badge" }, "চলছে") : s.isNext ? h("span", { class: "p-badge" }, "পরবর্তী") : ""
           )
         )),
-        h("p", { class: "sub-note mt-12", style: "margin-bottom:0" },
-          pt.isCustom
-            ? "কাস্টম নির্ধারিত সময় দেখানো হচ্ছে। যে কেউ উপরের ‘✎ সময় পরিবর্তন করুন’ বাটনে ক্লিক করে সময় পরিবর্তন বা ডিফল্ট সময়ে ফিরতে পারবেন।"
-            : "সূর্যের অবস্থানভিত্তিক আনুমানিক সময় (হানাফি আসর, এশার শেষ ডিফল্ট রাত ১২:৩০)। যে কেউ ‘✎ সময় পরিবর্তন করুন’ বাটনে ক্লিক করে মসজিদের সময় সেট করতে পারবেন।"
+        h("p", { class: "sub-note mt-12", style: "margin-bottom:0" }, "এই মসজিদের জামাতের সময় ঠিক করুন।")
+      );
+    }
+  }
+
+  /* ---------- Hero Banner Image Editor (Admin Only) ---------- */
+  function openHeroEditModal() {
+    if (!edit) return;
+    const fIn = h("input", { type: "file", accept: "image/*", class: "input" });
+    const prevImg = h("img", {
+      src: S.heroImg || "assets/hero-mosque.jpg",
+      alt: "বর্তমান ব্যানার ছবি",
+      style: "width:100%;max-height:220px;object-fit:cover;border-radius:12px;border:1px solid var(--line)"
+    });
+    const status = h("p", { class: "sub-note", style: "margin:0" }, "");
+    fIn.addEventListener("change", () => {
+      const f = fIn.files[0];
+      if (!f) return;
+      const url = URL.createObjectURL(f);
+      prevImg.src = url;
+      status.textContent = `নির্বাচিত: ${f.name}`;
+    });
+
+    const resetBtn = S.heroImg ? h("button", { type: "button", class: "btn sm", onclick: () => {
+      delete S.heroImg;
+      save();
+      document.querySelectorAll(".mdl").forEach(m => m.remove());
+      toast("ডিফল্ট মসজিদের ছবি ফিরিয়ে আনা হয়েছে ✓");
+    } }, "↺ ডিফল্ট ছবিতে ফিরুন") : "";
+
+    modal("শুরুর ছবি (কভার ব্যানার) পরিবর্তন", [
+      prevImg,
+      h("label", { class: "fl" }, "নতুন ছবি বেছে নিন (JPG / PNG / WebP)", fIn),
+      status,
+      resetBtn ? h("div", { style: "display:flex;justify-content:flex-start" }, resetBtn) : ""
+    ], "ছবি সেভ করুন", () => {
+      const file = fIn.files[0];
+      if (!file) return "একটি ছবি নির্বাচন করুন।";
+      (async () => {
+        try {
+          let finalUrl = "";
+          try {
+            finalUrl = await uploadDoc(file);
+          } catch (_) {
+            finalUrl = await imgData(file, 1400, "image/jpeg");
+          }
+          S.heroImg = finalUrl;
+          await save();
+          toast("শুরুর ছবি পরিবর্তন হয়েছে ✓");
+        } catch (e) {
+          toast("ছবি আপলোড হয়নি: " + ((e && e.message) || "ত্রুটি"));
+        }
+      })();
+    });
+  }
+
+  /* ---------- Photo Gallery (Public Upload + Admin Approval) ---------- */
+  const GALLERY_SQL = `create table if not exists public.gallery (
+  id bigint generated always as identity primary key,
+  url text not null,
+  caption text default '',
+  by_name text default '',
+  approved boolean default false not null,
+  created_at timestamptz default now() not null
+);
+alter table public.gallery enable row level security;
+drop policy if exists "gallery_public_read" on public.gallery;
+create policy "gallery_public_read" on public.gallery
+  for select using (approved = true or auth.role() = 'authenticated');
+drop policy if exists "gallery_public_submit" on public.gallery;
+create policy "gallery_public_submit" on public.gallery
+  for insert with check (approved = false or auth.role() = 'authenticated');
+drop policy if exists "gallery_admin_update" on public.gallery;
+create policy "gallery_admin_update" on public.gallery
+  for update using (auth.role() = 'authenticated');
+drop policy if exists "gallery_admin_delete" on public.gallery;
+create policy "gallery_admin_delete" on public.gallery
+  for delete using (auth.role() = 'authenticated');`;
+
+  function loadLocalGalleryPending() {
+    try {
+      const raw = localStorage.getItem(GALLERY_PENDING_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) { return []; }
+  }
+
+  function saveLocalGalleryPending(list) {
+    try { localStorage.setItem(GALLERY_PENDING_KEY, JSON.stringify(list)); } catch (_) {}
+  }
+
+  async function loadGalleryRemote(shouldRender = false) {
+    if (!sb) return;
+    galleryLoading = true;
+    try {
+      const r = await sb.from("gallery").select("id,url,caption,by_name,approved,created_at").order("created_at", { ascending: false });
+      if (r.error) {
+        galleryRemoteReady = false;
+      } else {
+        galleryRemoteReady = true;
+        galleryRemote = Array.isArray(r.data) ? r.data : [];
+      }
+    } catch (_) {
+      galleryRemoteReady = false;
+    } finally {
+      galleryLoading = false;
+      if (shouldRender && view === "gallery") renderGallery();
+    }
+  }
+
+  function openGalleryUploadModal() {
+    const fIn = h("input", { type: "file", accept: "image/*", class: "input" });
+    const capIn = h("input", { type: "text", class: "input", placeholder: "ছবির বিবরণ / ক্যাপশন (যেমন: জুমার নামাজের দৃশ্য)" });
+    const byIn = h("input", { type: "text", class: "input", placeholder: "আপনার নাম (ঐচ্ছিক)" });
+    const prevWrap = h("div", { hidden: true, style: "text-align:center" });
+    const prevImg = h("img", { alt: "প্রিভিউ", style: "max-height:190px;max-width:100%;border-radius:10px;border:1px solid var(--line)" });
+    prevWrap.append(prevImg);
+
+    fIn.addEventListener("change", () => {
+      const f = fIn.files[0];
+      if (!f) { prevWrap.hidden = true; return; }
+      prevImg.src = URL.createObjectURL(f);
+      prevWrap.hidden = false;
+    });
+
+    modal(edit ? "গ্যালারিতে ছবি যোগ করুন (সরাসরি প্রকাশিত হবে)" : "গ্যালারিতে ছবি পাঠান", [
+      h("p", { class: "sub-note", style: "margin:0" },
+        edit
+          ? "এডমিন হিসেবে আপলোড করা ছবি সরাসরি গ্যালারিতে প্রকাশিত হবে।"
+          : "যেকোনো সুন্দর মসজিদের ছবি আপলোড করতে পারবেন। এডমিন যাচাই করে অনুমোদন করলে সবার জন্য গ্যালারিতে দেখা যাবে।"
+      ),
+      h("label", { class: "fl" }, "ছবি নির্বাচন করুন *", fIn),
+      prevWrap,
+      h("label", { class: "fl" }, "ক্যাপশন / বিবরণ", capIn),
+      h("label", { class: "fl" }, "আপনার নাম (ঐচ্ছিক)", byIn)
+    ], edit ? "প্রকাশ করুন" : "অনুমোদনের জন্য পাঠান", () => {
+      const file = fIn.files[0];
+      if (!file) return "একটি ছবি নির্বাচন করুন।";
+      const caption = capIn.value.trim();
+      const byName = byIn.value.trim() || (edit ? "এডমিন" : "");
+
+      (async () => {
+        try {
+          if (edit) {
+            let finalUrl = "";
+            try { finalUrl = await uploadDoc(file); }
+            catch (_) { finalUrl = await imgData(file, 1280, "image/jpeg"); }
+            S.gallery.unshift({
+              id: "g" + Date.now().toString(36),
+              url: finalUrl,
+              caption,
+              by: byName,
+              date: iso(new Date())
+            });
+            await save();
+            renderGallery();
+            toast("ছবি গ্যালারিতে প্রকাশ হয়েছে ✓");
+            return;
+          }
+
+          if (galleryRemoteReady && sb) {
+            let finalUrl = "";
+            try { finalUrl = await uploadDoc(file); }
+            catch (_) { finalUrl = await imgData(file, 960, "image/jpeg"); }
+            const ins = await sb.from("gallery").insert({
+              url: finalUrl,
+              caption,
+              by_name: byName,
+              approved: false
+            });
+            if (ins.error) throw ins.error;
+            await loadGalleryRemote(true);
+            toast("ছবি পাঠানো হয়েছে! এডমিন অনুমোদন করলে গ্যালারিতে দেখা যাবে ✓");
+          } else {
+            const dataUrl = await imgData(file, 800, "image/jpeg");
+            const localList = loadLocalGalleryPending();
+            localList.unshift({
+              id: "lp" + Date.now().toString(36),
+              url: dataUrl,
+              caption,
+              by: byName,
+              date: iso(new Date())
+            });
+            saveLocalGalleryPending(localList);
+            renderGallery();
+            toast("ছবি এই ডিভাইসে জমা হয়েছে। সবার জন্য চালু করতে এডমিন সেটআপ প্রয়োজন।");
+          }
+        } catch (e) {
+          toast("ছবি পাঠানো যায়নি: " + ((e && e.message) || "ত্রুটি"));
+        }
+      })();
+    });
+  }
+
+  async function approveRemoteGalleryPhoto(item) {
+    if (!edit || !sb) return;
+    try {
+      const r = await sb.from("gallery").update({ approved: true }).eq("id", item.id);
+      if (r.error) throw r.error;
+      await loadGalleryRemote(true);
+      toast("ছবিটি অনুমোদন করে গ্যালারিতে প্রকাশ করা হয়েছে ✓");
+    } catch (e) {
+      toast("অনুমোদন হয়নি: " + ((e && e.message) || "ত্রুটি"));
+    }
+  }
+
+  async function deleteRemoteGalleryPhoto(item) {
+    if (!edit || !sb) return;
+    if (!confirm("এই ছবিটি মুছে ফেলবেন?")) return;
+    try {
+      const r = await sb.from("gallery").delete().eq("id", item.id);
+      if (r.error) throw r.error;
+      await loadGalleryRemote(true);
+      toast("ছবিটি মুছে ফেলা হয়েছে ✓");
+    } catch (e) {
+      toast("মোছা যায়নি: " + ((e && e.message) || "ত্রুটি"));
+    }
+  }
+
+  function renderGallery() {
+    const box = $("galleryBox");
+    if (!box) return;
+
+    const approvedRemote = galleryRemote.filter(x => x.approved).map(x => ({
+      source: "remote",
+      id: x.id,
+      url: x.url,
+      title: x.caption || "মসজিদের ছবি",
+      by: x.by_name || "",
+      date: x.created_at ? x.created_at.slice(0, 10) : ""
+    }));
+    const approvedLocal = (S.gallery || []).map((x, idx) => ({
+      source: "site",
+      idx,
+      id: x.id,
+      url: x.url,
+      title: x.caption || "মসজিদের ছবি",
+      by: x.by || "",
+      date: x.date || ""
+    }));
+    const allApproved = [...approvedRemote, ...approvedLocal];
+    const pendingRemote = edit ? galleryRemote.filter(x => !x.approved) : [];
+    const localPending = loadLocalGalleryPending();
+
+    const parts = [];
+
+    // Header actions
+    parts.push(
+      h("div", { class: "gallery-bar" },
+        h("p", { class: "sub-note", style: "margin:0" },
+          "মসজিদের সুন্দর মুহূর্ত ও কার্যক্রমের ছবি। যে কেউ ছবি পাঠাতে পারবেন — এডমিন অনুমোদনের পর তা এখানে সবার জন্য প্রকাশিত হবে।"
+        ),
+        h("button", { class: "btn primary pill", onclick: openGalleryUploadModal }, "＋ ছবি আপলোড করুন")
+      )
+    );
+
+    // Admin approval queue
+    if (edit) {
+      const queueWrap = h("div", { class: "card gallery-admin-card" },
+        h("div", { class: "section-head", style: "margin-bottom:8px" },
+          h("strong", {}, `🛡️ এডমিন অনুমোদন তালিকা (${bn(pendingRemote.length)} টি পেন্ডিং)`),
+          galleryRemoteReady ? h("button", { class: "btn sm", onclick: () => loadGalleryRemote(true) }, "↻ রিফ্রেশ") : ""
+        )
+      );
+
+      if (!galleryRemoteReady) {
+        queueWrap.append(
+          h("p", { class: "sub-note", style: "margin:0 0 8px" },
+            "পাবলিক ভিজিটররা যেকোনো ডিভাইস থেকে ছবি আপলোড করে আপনার অনুমোদনের জন্য পাঠাতে চাইলে Supabase SQL Editor-এ নিচের কোডটি একবার রান করুন। (এডমিন হিসেবে আপনি এখনই ছবি যোগ ও প্রকাশ করতে পারবেন।)"
+          ),
+          h("details", { class: "sql-helper" },
+            h("summary", {}, "Supabase সেটআপ SQL দেখুন ও কপি করুন"),
+            h("pre", { class: "sql-code" }, GALLERY_SQL),
+            h("button", { class: "btn sm primary mt-12", onclick: async () => {
+              try {
+                await navigator.clipboard.writeText(GALLERY_SQL);
+                toast("SQL কোড কপি হয়েছে ✓");
+              } catch (_) { toast("কোড সিলেক্ট করে কপি করুন।"); }
+            } }, "📋 SQL কপি করুন")
+          )
+        );
+      } else if (!pendingRemote.length) {
+        queueWrap.append(h("p", { class: "sub-note", style: "margin:0" }, "এই মুহূর্তে অনুমোদনের অপেক্ষায় কোনো ছবি নেই।"));
+      } else {
+        queueWrap.append(
+          h("div", { class: "gallery-grid pending-grid" }, pendingRemote.map(item =>
+            h("article", { class: "gallery-card pending" },
+              h("div", { class: "gallery-thumb", onclick: () => openLightbox([{ url: item.url, title: item.caption || "পেন্ডিং ছবি" }], 0) },
+                h("img", { src: item.url, alt: item.caption || "পেন্ডিং ছবি", loading: "lazy" }),
+                h("span", { class: "gallery-badge pending" }, "অনুমোদনের অপেক্ষায়")
+              ),
+              h("div", { class: "gallery-meta" },
+                h("strong", {}, item.caption || "শিরোনাম নেই"),
+                h("span", { class: "nm" }, [item.by_name ? `প্রেরক: ${item.by_name}` : "", item.created_at ? dmy(P(item.created_at.slice(0, 10))) : ""].filter(Boolean).join(" · ")),
+                h("div", { class: "gallery-actions" },
+                  h("button", { class: "btn sm primary", onclick: () => approveRemoteGalleryPhoto(item) }, "✓ অনুমোদন"),
+                  h("button", { class: "btn sm danger", onclick: () => deleteRemoteGalleryPhoto(item) }, "✕ বাতিল")
+                )
+              )
+            )
+          ))
+        );
+      }
+      parts.push(queueWrap);
+    }
+
+    // Approved gallery grid
+    if (galleryLoading && !allApproved.length) {
+      parts.push(h("div", { class: "empty" }, "ছবি লোড হচ্ছে…"));
+    } else if (!allApproved.length) {
+      parts.push(h("div", { class: "empty" }, "এখনও কোনো অনুমোদিত ছবি যোগ করা হয়নি। উপরের ‘＋ ছবি আপলোড করুন’ বাটনে ক্লিক করে প্রথম ছবিটি পাঠান।"));
+    } else {
+      parts.push(
+        h("div", { class: "gallery-grid" }, allApproved.map((item, idx) =>
+          h("article", { class: "gallery-card" },
+            h("div", { class: "gallery-thumb", onclick: () => openLightbox(allApproved, idx) },
+              h("img", { src: item.url, alt: item.title, loading: "lazy" })
+            ),
+            h("div", { class: "gallery-meta" },
+              h("strong", {}, item.title),
+              (item.by || item.date) ? h("span", { class: "nm" }, [item.by ? `ছবি: ${item.by}` : "", item.date ? dmy(P(item.date)) : ""].filter(Boolean).join(" · ")) : "",
+              edit ? h("div", { class: "gallery-actions" },
+                h("button", { class: "btn sm danger", onclick: () => {
+                  if (item.source === "remote") {
+                    deleteRemoteGalleryPhoto(item);
+                  } else {
+                    if (confirm("এই ছবিটি গ্যালারি থেকে মুছে ফেলবেন?")) {
+                      S.gallery.splice(item.idx, 1);
+                      save();
+                    }
+                  }
+                } }, "✕ মুছুন")
+              ) : ""
+            )
+          )
+        ))
+      );
+    }
+
+    // Device-local pending previews (only shown when remote table is not yet configured)
+    if (!edit && !galleryRemoteReady && localPending.length) {
+      parts.push(
+        h("div", { class: "card mt-16" },
+          h("strong", { style: "display:block;margin-bottom:6px" }, "আপনার এই ডিভাইস থেকে পাঠানো ছবি (অনুমোদনের অপেক্ষায়)"),
+          h("div", { class: "gallery-grid pending-grid" }, localPending.map(item =>
+            h("article", { class: "gallery-card pending" },
+              h("div", { class: "gallery-thumb" },
+                h("img", { src: item.url, alt: item.caption || "পেন্ডিং ছবি" }),
+                h("span", { class: "gallery-badge pending" }, "পেন্ডিং")
+              ),
+              h("div", { class: "gallery-meta" },
+                h("strong", {}, item.caption || "শিরোনাম নেই"),
+                h("span", { class: "nm" }, "এডমিন সেটআপ সম্পন্ন হলে সবার জন্য পাঠানো যাবে")
+              )
+            )
+          ))
         )
       );
     }
+
+    box.replaceChildren(...parts);
   }
 
   /* ---------- Islamic Education Section (শিক্ষা) ---------- */
@@ -2400,6 +2794,7 @@
       S.sig ? h("div", { class: "pv" }, h("img", { src: S.sig, alt: "স্বাক্ষর" }), h("button", { class: "x", onclick: () => { S.sig = ""; save(); } }, "✕ সরান")) : "",
       h("label", { class: "fl" }, "সরকারি লোগো", lf),
       S.govLogo ? h("div", { class: "pv" }, h("img", { src: S.govLogo, alt: "লোগো" }), h("button", { class: "x", onclick: () => { S.govLogo = ""; save(); } }, "✕ সরান")) : "",
+      h("button", { type: "button", class: "btn sm", onclick: openHeroEditModal }, "✎ শুরুর ছবি (ব্যানার) পরিবর্তন"),
       h("button", { class: "pri", onclick: async () => {
         try {
           S.cashier = cn.value.trim() || CFG.DEFAULT_CASHIER;
@@ -2446,10 +2841,14 @@
     sInput.addEventListener("input", () => { adminSearch = sInput.value; drawRecent(); });
     drawRecent();
 
+    const pendCount = galleryRemote.filter(x => !x.approved).length;
     A.append(
       h("div", { class: "section-head" },
         h("h2", { class: "sec-title" }, "এডমিন সম্পাদনা প্যানেল"),
         h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
+          h("button", { class: "btn sm", onclick: () => go("gallery") },
+            pendCount ? `🖼️ গ্যালারি অনুমোদন (${bn(pendCount)})` : "🖼️ ফটো গ্যালারি"
+          ),
           h("button", { class: "btn sm", onclick: () => {
             const { img, ...backup } = S;
             dl(new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }), `mosque-backup-${iso(new Date())}.json`);
@@ -2487,7 +2886,7 @@
     if (!lg || !sb) return;
     lg.textContent = "";
     if (edit) {
-      lg.append(h("button", { class: "btn sm", onclick: async () => { await sb.auth.signOut(); edit = false; view = "dash"; render(); toast("লগআউট হয়েছে"); } }, "এডিটর লগআউট"));
+      lg.append(h("button", { class: "btn sm", onclick: async () => { await sb.auth.signOut(); edit = false; previewOccasion = ""; document.documentElement.removeAttribute("data-theme"); view = "dash"; render(); loadGalleryRemote(true); toast("লগআউট হয়েছে"); } }, "এডিটর লগআউট"));
       return;
     }
     const em = h("input", { type: "email", placeholder: "ইমেইল", autocomplete: "username" });
@@ -2497,7 +2896,7 @@
       er.textContent = "যাচাই হচ্ছে…";
       const r = await sb.auth.signInWithPassword({ email: em.value.trim(), password: pw.value });
       if (r.error) { er.textContent = "লগইন হয়নি: " + r.error.message; return; }
-      edit = true; view = "edit"; render(); toast("স্বাগতম! সম্পাদনা মোড চালু হয়েছে।");
+      edit = true; view = "edit"; render(); loadGalleryRemote(true); toast("স্বাগতম! সম্পাদনা মোড চালু হয়েছে।");
     } }, "লগইন"), er);
     lg.append(h("button", { class: "btn sm", style: "color:var(--muted)", onclick: () => { box.hidden = !box.hidden; } }, "🔒 এডিটর লগইন"), box);
   }
@@ -2509,16 +2908,8 @@
     if (chip) {
       chip.replaceChildren("🕌 ", h("span", { class: "pc-label" }, pt.chipText));
     }
-    const barTitle = $("liveWaqtTitle");
-    const barSub = $("liveWaqtSub");
-    const barClock = $("liveWaqtClock");
-    if (barTitle) barTitle.textContent = pt.statusTitle;
-    if (barSub) barSub.textContent = pt.statusSub;
-    if (barClock) barClock.textContent = `বাংলাদেশ সময়: ${pt.nowLabel}`;
     const hijriTop = $("topHijri");
     if (hijriTop) hijriTop.replaceChildren(hijriDualNode(new Date()));
-    const hijriHero = $("heroHijri");
-    if (hijriHero) hijriHero.replaceChildren(hijriDualNode(new Date()));
   }
 
   function buildSkeleton() {
@@ -2539,7 +2930,7 @@
     ];
 
     return h("div", {},
-      // Top utility bar (NO PDF button here per user request)
+      // Top utility bar (always visible on every tab)
       h("header", { class: "topbar" },
         h("div", { class: "brand-mini" },
           h("img", { src: "assets/icon.svg", alt: "" }),
@@ -2553,55 +2944,42 @@
             "🕌 ", h("span", { class: "pc-label" }, pt.chipText)
           ),
           h("button", { class: "icon-btn", onclick: () => openIslamicWelcomePopup(false), title: "আজকের ইসলামিক নোট ও শুভেচ্ছা", "aria-label": "আজকের ইসলামিক নোট" }, "📖"),
-          (() => { const b = h("button", { class: "icon-btn", id: "themeBtn", onclick: cycleTheme, title: "থিম বদলান", "aria-label": "থিম বদলান" }); b.innerHTML = themeIconSvg(); return b; })()
+          edit ? (() => { const b = h("button", { class: "icon-btn", id: "themeBtn", onclick: cycleTheme, title: "থিম বদলান (এডমিন)", "aria-label": "থিম বদলান" }); b.innerHTML = themeIconSvg(); return b; })() : ""
         )
       ),
 
-      // Special Occasion Greeting Strip (only shown on Ramadan, Eid, Milad, Shab-e-Barat, Jumuah, etc.)
-      occ ? h("div", { class: "occasion-banner", role: "banner" },
-        h("div", { class: "occ-banner-inner" },
-          h("div", { class: "occ-banner-text" },
-            h("span", { class: "occ-banner-icon" }, occ.icon || "🌙"),
-            h("div", {},
-              h("strong", {}, occ.shortGreet),
-              h("span", { class: "occ-banner-ar ar-font", dir: "rtl", lang: "ar" }, occ.arabic)
-            )
-          ),
-          h("button", { class: "occ-banner-btn", onclick: () => openIslamicWelcomePopup(false) }, "শুভেচ্ছা ও নোট দেখুন")
-        )
-      ) : "",
-
-      // Centered Hero Banner with enhanced 3D Mosque Image (NO WhatsApp/PDF/Map buttons on top!)
-      h("div", { class: "hero-card" },
-        h("img", { class: "hero-img", src: "assets/hero-mosque.jpg", alt: S.mosque }),
-        h("div", { class: "hero-scrim" }),
-        h("div", { class: "hero-content centered" },
-          h("div", { class: "hero-text centered" },
-            occ ? h("div", { class: "hero-occ-pill" }, `${occ.icon || "🌙"} ${occ.badge}`) : "",
-            h("div", { class: "hero-eyebrow" }, "স্বচ্ছ আয়-ব্যয়ের অনলাইন পোর্টাল"),
-            h("h1", {}, S.mosque),
-            h("p", { class: "hero-hijri", id: "heroHijri" }, hijriDualNode(new Date())),
-            h("p", { class: "hero-addr" }, "📍 " + S.address),
-            h("div", { class: "hero-meta" },
-              h("span", {}, "সর্বশেষ হালনাগাদ: " + (S.updated || "")),
-              h("span", {}, "ক্যাশিয়ার: " + S.cashier)
+      // Dashboard-only header block (hidden on all other tabs)
+      h("div", { id: "dashHeaderWrap", hidden: view !== "dash" },
+        // Special Occasion Greeting Strip (only shown automatically on special days; no button)
+        occ ? h("div", { class: "occasion-banner", role: "banner" },
+          h("div", { class: "occ-banner-inner" },
+            h("div", { class: "occ-banner-text" },
+              h("span", { class: "occ-banner-icon" }, occ.icon || "🌙"),
+              h("div", {},
+                h("strong", {}, occ.shortGreet),
+                h("span", { class: "occ-banner-ar ar-font", dir: "rtl", lang: "ar" }, occ.arabic)
+              )
             )
           )
-        )
-      ),
+        ) : "",
 
-      // Prominent Live Prayer Waqt Status Bar (below hero, above nav)
-      h("div", { class: "live-waqt-bar", role: "status" },
-        h("div", { class: "live-waqt-left" },
-          h("span", { class: "waqt-pulse" }),
-          h("div", { class: "live-waqt-info" },
-            h("strong", { id: "liveWaqtTitle" }, pt.statusTitle),
-            h("span", { id: "liveWaqtSub" }, pt.statusSub)
+        // Clean Hero Banner (minimal text; admin edit button on top-right)
+        h("div", { class: "hero-card" },
+          h("img", { class: "hero-img", src: S.heroImg || "assets/hero-mosque.jpg", alt: S.mosque }),
+          h("div", { class: "hero-scrim" }),
+          edit ? h("button", {
+            type: "button",
+            class: "hero-edit-btn",
+            onclick: openHeroEditModal,
+            title: "শুরুর ছবি পরিবর্তন করুন",
+            "aria-label": "শুরুর ছবি পরিবর্তন করুন"
+          }, "✎ ছবি পরিবর্তন") : "",
+          h("div", { class: "hero-content centered" },
+            h("div", { class: "hero-text centered" },
+              occ ? h("div", { class: "hero-occ-pill" }, `${occ.icon || "🌙"} ${occ.badge}`) : "",
+              h("h1", {}, S.mosque)
+            )
           )
-        ),
-        h("div", { class: "live-waqt-right" },
-          h("span", { class: "live-waqt-clock", id: "liveWaqtClock" }, `বাংলাদেশ সময়: ${pt.nowLabel}`),
-          h("button", { class: "btn sm waqt-edit-btn", onclick: openPrayerEditModal, title: "যেকোনো সময় পরিবর্তন করুন" }, "✎ সময় পরিবর্তন")
         )
       ),
 
@@ -2689,6 +3067,12 @@
           h("div", { class: "section-head" }, h("h2", { class: "sec-title" }, "নথি ও খাতা সংরক্ষণ")),
           h("p", { class: "sub-note" }, "যেকোনো ছবিতে ক্লিক করলে বড় করে দেখতে ও আগের/পরের পৃষ্ঠায় যেতে পারবেন।"),
           h("div", { id: "docbox" })
+        ),
+
+        // Photo Gallery (Public upload + Admin approval)
+        h("section", { "data-v": "gallery", hidden: true },
+          h("div", { class: "section-head" }, h("h2", { class: "sec-title" }, "ফটো গ্যালারি")),
+          h("div", { id: "galleryBox" })
         ),
 
         // Assets
@@ -2779,12 +3163,13 @@
           h("a", { href: "#dash", onclick: e => { e.preventDefault(); go("dash"); } }, "ড্যাশবোর্ড"),
           h("a", { href: "#home", onclick: e => { e.preventDefault(); go("home"); } }, "হিসাব ও রিপোর্ট"),
           h("a", { href: "#doc", onclick: e => { e.preventDefault(); go("doc"); } }, "নথি"),
+          h("a", { href: "#gallery", onclick: e => { e.preventDefault(); go("gallery"); } }, "গ্যালারি"),
           h("a", { href: "#about", onclick: e => { e.preventDefault(); go("about"); } }, "নামাজের সময়"),
           h("a", { href: "#edu", onclick: e => { e.preventDefault(); go("edu"); } }, "শিক্ষা")
         ),
-        // Tasteful collapsible demo preview switcher for special Islamic occasions
-        h("details", { class: "demo-preview-box" },
-          h("summary", {}, "🎨 বিশেষ দিনের ডিজাইন প্রিভিউ (ডেমো — ঈদ, রমজান, মিলাদুন্নবী ইত্যাদি দেখুন)"),
+        // Special-day preview switcher is strictly admin-only (public sees automatic real occasion only)
+        edit ? h("details", { class: "demo-preview-box" },
+          h("summary", {}, "🎨 বিশেষ দিনের ডিজাইন প্রিভিউ (এডমিন)"),
           h("div", { class: "demo-preview-chips" },
             previewItems.map(([k, lbl]) =>
               h("button", {
@@ -2795,7 +3180,7 @@
               }, lbl)
             )
           )
-        ),
+        ) : "",
         h("p", { style: "margin:8px 0 6px;font-size:0.84rem" },
           `সর্বশেষ হালনাগাদ: ${S.updated || ""}  ·  ${dataSource === "live" ? "লাইভ ডেটাবেস সংযুক্ত ✓" : isSyncing ? "ডেটাবেস যাচাই হচ্ছে…" : "ক্যাশড কপি"}`
         ),
@@ -2812,6 +3197,7 @@
     renderDashboard();
     populatePeriods();
     renderLists();
+    renderGallery();
     subsInit();
     renderAdmin();
     renderLoginBox();
@@ -2850,6 +3236,7 @@
       }
       if (sess.data && sess.data.session) edit = true;
       render();
+      loadGalleryRemote(true);
     } catch (_) {
       isSyncing = false;
       dataSource = "offline";
