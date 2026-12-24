@@ -743,43 +743,42 @@
     });
   }
 
-  /* ---------- Day / Night Mode Handling (Occasion themes stay automatic) ---------- */
+  /* ---------- Theme Handling (Automatic for Public) ---------- */
   function getTheme() {
+    if (!edit) return "auto";
     try { return localStorage.getItem(THEME_KEY) || "auto"; } catch (_) { return "auto"; }
   }
 
   function applyTheme(t) {
-    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+    if (edit && (t === "light" || t === "dark")) document.documentElement.setAttribute("data-theme", t);
     else document.documentElement.removeAttribute("data-theme");
-    try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
+    if (edit) {
+      try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
+    }
   }
-  applyTheme(getTheme());
-
-  function isDarkActive() {
-    const cur = getTheme();
-    return cur === "dark" || (cur === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  }
+  document.documentElement.removeAttribute("data-theme");
 
   function cycleTheme() {
-    const next = isDarkActive() ? "light" : "dark";
+    if (!edit) return;
+    const cur = getTheme();
+    const isDarkNow = cur === "dark" || (cur === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const next = isDarkNow ? "light" : "dark";
     applyTheme(next);
     updateThemeBtn();
-    toast(next === "dark" ? "নাইট মোড চালু হয়েছে" : "ডে মোড চালু হয়েছে");
+    toast(next === "dark" ? "ডার্ক মোড চালু হয়েছে" : "লাইট মোড চালু হয়েছে");
   }
 
   function themeIconSvg() {
-    return isDarkActive()
+    const cur = getTheme();
+    const isDarkNow = cur === "dark" || (cur === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    return isDarkNow
       ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>'
       : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
   }
 
   function updateThemeBtn() {
     const btn = $("themeBtn");
-    if (!btn) return;
-    btn.innerHTML = themeIconSvg();
-    const label = isDarkActive() ? "ডে মোড চালু করুন" : "নাইট মোড চালু করুন";
-    btn.title = label;
-    btn.setAttribute("aria-label", label);
+    if (btn) btn.innerHTML = themeIconSvg();
   }
 
   /* ---------- Notifications ---------- */
@@ -2887,7 +2886,7 @@ create policy "gallery_admin_delete" on public.gallery
     if (!lg || !sb) return;
     lg.textContent = "";
     if (edit) {
-      lg.append(h("button", { class: "btn sm", onclick: async () => { await sb.auth.signOut(); edit = false; previewOccasion = ""; view = "dash"; render(); loadGalleryRemote(true); toast("লগআউট হয়েছে"); } }, "এডিটর লগআউট"));
+      lg.append(h("button", { class: "btn sm", onclick: async () => { await sb.auth.signOut(); edit = false; previewOccasion = ""; document.documentElement.removeAttribute("data-theme"); view = "dash"; render(); loadGalleryRemote(true); toast("লগআউট হয়েছে"); } }, "এডিটর লগআউট"));
       return;
     }
     const em = h("input", { type: "email", placeholder: "ইমেইল", autocomplete: "username" });
@@ -2955,27 +2954,27 @@ create policy "gallery_admin_delete" on public.gallery
       ["jumuah", "জুমার দিন"]
     ];
 
-    const themeLabel = isDarkActive() ? "ডে মোড চালু করুন" : "নাইট মোড চালু করুন";
-
     return h("div", {},
       // Top utility bar (always visible on every tab)
       h("header", { class: "topbar" },
         h("div", { class: "brand-mini" },
-          h("img", { src: "assets/icon.svg", alt: "" }),
+          h("div", { class: "brand-icon-col" },
+            h("img", { src: "assets/icon.svg", alt: "" }),
+            h("span", { class: "brand-live-clock", id: "topLiveClock", title: "বাংলাদেশ লাইভ সময়", "aria-label": "বাংলাদেশ লাইভ সময়" },
+              h("span", { id: "topLiveClockText" }, formatLiveDhakaTime(new Date()))
+            )
+          ),
           h("div", { class: "brand-mini-text" },
             h("strong", {}, S.mosque),
             h("span", { id: "topHijri", class: "hijri-subline" }, hijriDualNode(new Date()))
           )
         ),
         h("div", { class: "topbar-actions" },
-          h("span", { class: "live-clock-pill", id: "topLiveClock", title: "বাংলাদেশ লাইভ সময়", "aria-label": "বাংলাদেশ লাইভ সময়" },
-            "🕒 ", h("span", { id: "topLiveClockText" }, formatLiveDhakaTime(new Date()))
-          ),
           h("button", { class: "prayer-chip", id: "topPrayerChip", onclick: () => go("about"), title: "নামাজের সময়সূচি দেখুন" },
             "🕌 ", h("span", { class: "pc-label" }, pt.chipText)
           ),
           h("button", { class: "icon-btn", onclick: () => openIslamicWelcomePopup(false), title: "আজকের ইসলামিক নোট ও শুভেচ্ছা", "aria-label": "আজকের ইসলামিক নোট" }, "📖"),
-          (() => { const b = h("button", { class: "icon-btn", id: "themeBtn", onclick: cycleTheme, title: themeLabel, "aria-label": themeLabel }); b.innerHTML = themeIconSvg(); return b; })()
+          edit ? (() => { const b = h("button", { class: "icon-btn", id: "themeBtn", onclick: cycleTheme, title: "থিম বদলান (এডমিন)", "aria-label": "থিম বদলান" }); b.innerHTML = themeIconSvg(); return b; })() : ""
         )
       ),
 

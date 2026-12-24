@@ -3098,17 +3098,23 @@ footer.site-footer {
   line-height: 1.3;
 }
 
-.live-clock-pill {
-  display: inline-flex;
+.brand-icon-col {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line-strong);
-  background: var(--surface-alt);
-  color: var(--ink);
-  font-size: 0.84rem;
+  gap: 3px;
+  flex: none;
+}
+
+.brand-live-clock {
+  font-size: 0.66rem;
   font-weight: 700;
+  line-height: 1.15;
+  color: var(--green-ink);
+  background: var(--green-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  padding: 2px 6px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
