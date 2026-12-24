@@ -743,42 +743,43 @@
     });
   }
 
-  /* ---------- Theme Handling (Automatic for Public) ---------- */
+  /* ---------- Day / Night Mode Handling (Occasion themes stay automatic) ---------- */
   function getTheme() {
-    if (!edit) return "auto";
     try { return localStorage.getItem(THEME_KEY) || "auto"; } catch (_) { return "auto"; }
   }
 
   function applyTheme(t) {
-    if (edit && (t === "light" || t === "dark")) document.documentElement.setAttribute("data-theme", t);
+    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
     else document.documentElement.removeAttribute("data-theme");
-    if (edit) {
-      try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
-    }
+    try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
   }
-  document.documentElement.removeAttribute("data-theme");
+  applyTheme(getTheme());
+
+  function isDarkActive() {
+    const cur = getTheme();
+    return cur === "dark" || (cur === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  }
 
   function cycleTheme() {
-    if (!edit) return;
-    const cur = getTheme();
-    const isDarkNow = cur === "dark" || (cur === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    const next = isDarkNow ? "light" : "dark";
+    const next = isDarkActive() ? "light" : "dark";
     applyTheme(next);
     updateThemeBtn();
-    toast(next === "dark" ? "ডার্ক মোড চালু হয়েছে" : "লাইট মোড চালু হয়েছে");
+    toast(next === "dark" ? "নাইট মোড চালু হয়েছে" : "ডে মোড চালু হয়েছে");
   }
 
   function themeIconSvg() {
-    const cur = getTheme();
-    const isDarkNow = cur === "dark" || (cur === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    return isDarkNow
+    return isDarkActive()
       ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>'
       : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
   }
 
   function updateThemeBtn() {
     const btn = $("themeBtn");
-    if (btn) btn.innerHTML = themeIconSvg();
+    if (!btn) return;
+    btn.innerHTML = themeIconSvg();
+    const label = isDarkActive() ? "ডে মোড চালু করুন" : "নাইট মোড চালু করুন";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
   }
 
   /* ---------- Notifications ---------- */
@@ -2886,7 +2887,7 @@ create policy "gallery_admin_delete" on public.gallery
     if (!lg || !sb) return;
     lg.textContent = "";
     if (edit) {
-      lg.append(h("button", { class: "btn sm", onclick: async () => { await sb.auth.signOut(); edit = false; previewOccasion = ""; document.documentElement.removeAttribute("data-theme"); view = "dash"; render(); loadGalleryRemote(true); toast("লগআউট হয়েছে"); } }, "এডিটর লগআউট"));
+      lg.append(h("button", { class: "btn sm", onclick: async () => { await sb.auth.signOut(); edit = false; previewOccasion = ""; view = "dash"; render(); loadGalleryRemote(true); toast("লগআউট হয়েছে"); } }, "এডিটর লগআউট"));
       return;
     }
     const em = h("input", { type: "email", placeholder: "ইমেইল", autocomplete: "username" });
@@ -2899,6 +2900,31 @@ create policy "gallery_admin_delete" on public.gallery
       edit = true; view = "edit"; render(); loadGalleryRemote(true); toast("স্বাগতম! সম্পাদনা মোড চালু হয়েছে।");
     } }, "লগইন"), er);
     lg.append(h("button", { class: "btn sm", style: "color:var(--muted)", onclick: () => { box.hidden = !box.hidden; } }, "🔒 এডিটর লগইন"), box);
+  }
+
+  /* ---------- Live Bangladesh Clock (Asia/Dhaka) ---------- */
+  const _bdClockFmt = (typeof Intl !== "undefined" && Intl.DateTimeFormat)
+    ? new Intl.DateTimeFormat("bn-BD", {
+        timeZone: "Asia/Dhaka",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true
+      })
+    : null;
+
+  function formatLiveDhakaTime(date = new Date()) {
+    if (_bdClockFmt) {
+      try { return _bdClockFmt.format(date); } catch (_) {}
+    }
+    const dp = getDhakaParts(date);
+    const pad = n => String(n).padStart(2, "0");
+    return toBnDigits(`${pad(dp.hour)}:${pad(dp.minute)}`);
+  }
+
+  function updateLiveClock() {
+    const el = $("topLiveClockText");
+    if (el) el.textContent = formatLiveDhakaTime(new Date());
   }
 
   /* ---------- App Skeleton & Main Render ---------- */
@@ -2929,6 +2955,8 @@ create policy "gallery_admin_delete" on public.gallery
       ["jumuah", "জুমার দিন"]
     ];
 
+    const themeLabel = isDarkActive() ? "ডে মোড চালু করুন" : "নাইট মোড চালু করুন";
+
     return h("div", {},
       // Top utility bar (always visible on every tab)
       h("header", { class: "topbar" },
@@ -2940,11 +2968,14 @@ create policy "gallery_admin_delete" on public.gallery
           )
         ),
         h("div", { class: "topbar-actions" },
+          h("span", { class: "live-clock-pill", id: "topLiveClock", title: "বাংলাদেশ লাইভ সময়", "aria-label": "বাংলাদেশ লাইভ সময়" },
+            "🕒 ", h("span", { id: "topLiveClockText" }, formatLiveDhakaTime(new Date()))
+          ),
           h("button", { class: "prayer-chip", id: "topPrayerChip", onclick: () => go("about"), title: "নামাজের সময়সূচি দেখুন" },
             "🕌 ", h("span", { class: "pc-label" }, pt.chipText)
           ),
           h("button", { class: "icon-btn", onclick: () => openIslamicWelcomePopup(false), title: "আজকের ইসলামিক নোট ও শুভেচ্ছা", "aria-label": "আজকের ইসলামিক নোট" }, "📖"),
-          edit ? (() => { const b = h("button", { class: "icon-btn", id: "themeBtn", onclick: cycleTheme, title: "থিম বদলান (এডমিন)", "aria-label": "থিম বদলান" }); b.innerHTML = themeIconSvg(); return b; })() : ""
+          (() => { const b = h("button", { class: "icon-btn", id: "themeBtn", onclick: cycleTheme, title: themeLabel, "aria-label": themeLabel }); b.innerHTML = themeIconSvg(); return b; })()
         )
       ),
 
@@ -3207,7 +3238,8 @@ create policy "gallery_admin_delete" on public.gallery
   /* ---------- Bootstrap & Live Supabase Sync ---------- */
   render();
 
-  // Auto-refresh live waqt status & Hijri date every 30 seconds
+  // Auto-refresh live clock every 1 second & waqt status/Hijri date every 30 seconds
+  setInterval(updateLiveClock, 1000);
   setInterval(updateLivePrayerNodes, 30000);
 
   // Immediately greet visitor on arrival with Occasion Greeting & Daily Rotating Islamic Note
