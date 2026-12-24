@@ -8,8 +8,11 @@
   "use strict";
 
   const CFG = window.MOSQUE_CONFIG || {};
+  const IC = window.ISLAMIC_CONTENT || { HIJRI_MONTHS: [], OCCASIONS: {}, DAILY_NOTES: [], EDUCATION: {} };
   const CACHE_KEY = "baitus_salam_site_cache_v2";
   const THEME_KEY = "baitus_salam_theme";
+  const PRAYER_CUSTOM_KEY = "baitus_salam_prayer_custom_v1";
+  const HIJRI_OFFSET_KEY = "baitus_salam_hijri_offset_v1";
   const GOV = "সরকারি অনুদান";
   const MEMBER_LABEL = "মুসল্লি মাসিক চাঁদা";
   const MS = ["জানু", "ফেব্রু", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টে", "অক্টো", "নভে", "ডিসে"];
@@ -94,6 +97,10 @@
   let msYear = new Date().getFullYear();
   let msQ = Math.floor(new Date().getMonth() / 3);
   let adminSearch = "";
+  let eduTab = "namaz"; // "namaz" | "wudu" | "roza" | "zakat"
+  let previewOccasion = ""; // "" (auto) | occasion id | "none"
+  let welcomePopupShown = false;
+  let activeNoteOffset = 0;
 
   /* ---------- DOM Helpers ---------- */
   const $ = id => document.getElementById(id);
@@ -153,15 +160,155 @@
     return MS[(m - 1) % 12] + " '" + yb(String(y).slice(-2));
   };
 
-  function hijriDateStr() {
+  const toArDigits = s => String(s).replace(/\d/g, d => "٠١٢٣٤٥٦٧٨٩"[+d]);
+  const toBnDigits = s => String(s).replace(/\d/g, d => "০১২৩৪৫৬৭৮৯"[+d]);
+
+  function getDhakaParts(date = new Date()) {
     try {
-      return new Intl.DateTimeFormat("bn-BD-u-ca-islamic", { day: "numeric", month: "long", year: "numeric" })
-        .format(new Date())
-        .replace(/যুগ/g, "হিজরি")
-        .replace(/\bAH\b/g, "হিজরি");
+      const f = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Dhaka",
+        year: "numeric", month: "numeric", day: "numeric",
+        hour: "numeric", minute: "numeric", second: "numeric",
+        weekday: "short", hour12: false
+      });
+      const map = {};
+      f.formatToParts(date).forEach(p => { if (p.type !== "literal") map[p.type] = p.value; });
+      const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+      return {
+        year: Number(map.year),
+        month: Number(map.month),
+        day: Number(map.day),
+        hour: Number(map.hour) % 24,
+        minute: Number(map.minute),
+        second: Number(map.second),
+        weekday: wdMap[map.weekday] ?? date.getDay()
+      };
     } catch (_) {
-      return "";
+      return {
+        year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(),
+        hour: date.getHours(), minute: date.getMinutes(), second: date.getSeconds(),
+        weekday: date.getDay()
+      };
     }
+  }
+
+  function getHijriOffset() {
+    try {
+      const local = localStorage.getItem(HIJRI_OFFSET_KEY);
+      if (local !== null && local !== "" && !isNaN(Number(local))) return Number(local);
+    } catch (_) {}
+    if (typeof S.hijriOffset === "number" && !isNaN(S.hijriOffset)) return S.hijriOffset;
+    return -1; // Bangladesh moon-sighting default relative to Umm al-Qura
+  }
+
+  function setHijriOffset(val) {
+    const n = Math.max(-2, Math.min(2, Number(val) || 0));
+    S.hijriOffset = n;
+    try { localStorage.setItem(HIJRI_OFFSET_KEY, String(n)); } catch (_) {}
+  }
+
+  // Fallback Kuwaiti tabular Islamic calendar (used only if Intl lacks islamic-umalqura)
+  function gregorianToHijriFallback(y, m, d) {
+    let jd = Math.floor((1461 * (y + 4800 + Math.floor((m - 14) / 12))) / 4)
+      + Math.floor((367 * (m - 2 - 12 * Math.floor((m - 14) / 12))) / 12)
+      - Math.floor((3 * Math.floor((y + 4900 + Math.floor((m - 14) / 12)) / 100)) / 4)
+      + d - 32075;
+    let l = jd - 1948440 + 10632;
+    let n = Math.floor((l - 1) / 10631);
+    l = l - 10631 * n + 354;
+    let j = (Math.floor((10985 - l) / 5316)) * (Math.floor((50 * l) / 17719))
+      + (Math.floor(l / 5670)) * (Math.floor((43 * l) / 15238));
+    l = l - (Math.floor((30 - j) / 15)) * (Math.floor((17719 * j) / 50))
+      - (Math.floor(j / 16)) * (Math.floor((15238 * j) / 43)) + 29;
+    const hm = Math.floor((24 * l) / 709);
+    const hd = l - Math.floor((709 * hm) / 24);
+    const hy = 30 * n + j - 30;
+    return { day: hd, month: hm, year: hy };
+  }
+
+  function getHijriParts(date = new Date()) {
+    const offset = getHijriOffset();
+    const adj = new Date(date.getTime() + offset * 86400000);
+    let hDay = 1, hMonth = 1, hYear = 1448;
+    try {
+      const f = new Intl.DateTimeFormat("en-u-ca-islamic-umalqura", {
+        timeZone: "Asia/Dhaka", day: "numeric", month: "numeric", year: "numeric"
+      });
+      const map = {};
+      f.formatToParts(adj).forEach(p => { if (p.type !== "literal") map[p.type] = p.value; });
+      if (map.day && map.month && map.year) {
+        hDay = Number(map.day);
+        hMonth = Number(map.month);
+        hYear = Number(String(map.year).replace(/[^\d]/g, ""));
+      } else {
+        throw new Error("missing parts");
+      }
+    } catch (_) {
+      const dp = getDhakaParts(adj);
+      const fb = gregorianToHijriFallback(dp.year, dp.month, dp.day);
+      hDay = fb.day; hMonth = fb.month; hYear = fb.year;
+    }
+    const mObj = (IC.HIJRI_MONTHS && IC.HIJRI_MONTHS[hMonth - 1]) || { bn: "রজব", ar: "رَجَب", note: "" };
+    return { day: hDay, month: hMonth, year: hYear, monthBn: mObj.bn, monthAr: mObj.ar, monthNote: mObj.note || "" };
+  }
+
+  function hijriDateStr(date = new Date()) {
+    const p = getHijriParts(date);
+    return `${toBnDigits(p.day)} ${p.monthBn} ${toBnDigits(p.year)} হিজরি`;
+  }
+
+  function hijriArabicStr(date = new Date()) {
+    const p = getHijriParts(date);
+    return `${toArDigits(p.day)} ${p.monthAr} ${toArDigits(p.year)} هـ`;
+  }
+
+  function hijriDualStr(date = new Date()) {
+    const p = getHijriParts(date);
+    return `${toBnDigits(p.day)} ${p.monthBn}, ${toBnDigits(p.year)} হিজরি · ${toArDigits(p.day)} ${p.monthAr} ${toArDigits(p.year)} هـ`;
+  }
+
+  function detectOccasion(date = new Date()) {
+    if (previewOccasion === "none") return null;
+    if (previewOccasion && IC.OCCASIONS && IC.OCCASIONS[previewOccasion]) {
+      return IC.OCCASIONS[previewOccasion];
+    }
+    const hp = getHijriParts(date);
+    const dp = getDhakaParts(date);
+    const occ = IC.OCCASIONS || {};
+    if (hp.month === 10 && hp.day >= 1 && hp.day <= 3) return occ["eid-fitr"] || null;
+    if (hp.month === 12 && hp.day >= 10 && hp.day <= 13) return occ["eid-adha"] || null;
+    if (hp.month === 12 && hp.day === 9) return occ["arafah"] || null;
+    if (hp.month === 9 && [21, 23, 25, 27, 29].includes(hp.day)) return occ["shab-e-qadr"] || occ["ramadan"] || null;
+    if (hp.month === 9) return occ["ramadan"] || null;
+    if (hp.month === 3 && hp.day === 12) return occ["milad"] || null;
+    if (hp.month === 8 && hp.day === 15) return occ["shab-e-barat"] || null;
+    if (hp.month === 7 && hp.day === 27) return occ["shab-e-miraj"] || null;
+    if (hp.month === 1 && hp.day === 10) return occ["ashura"] || null;
+    if (hp.month === 1 && hp.day === 1) return occ["muharram"] || null;
+    if (dp.weekday === 5) return occ["jumuah"] || null;
+    return null;
+  }
+
+  function applyOccasionTheme() {
+    const occ = detectOccasion(new Date());
+    if (occ && occ.theme) document.documentElement.setAttribute("data-occasion", occ.theme);
+    else document.documentElement.removeAttribute("data-occasion");
+    return occ;
+  }
+
+  function getDayOfYearDhaka(date = new Date()) {
+    const dp = getDhakaParts(date);
+    const utcNow = Date.UTC(dp.year, dp.month - 1, dp.day);
+    const utcStart = Date.UTC(dp.year, 0, 0);
+    return Math.floor((utcNow - utcStart) / 86400000);
+  }
+
+  function getDailyNote(offset = 0) {
+    const notes = IC.DAILY_NOTES || [];
+    if (!notes.length) return null;
+    const base = getDayOfYearDhaka(new Date());
+    const idx = (((base + offset) % notes.length) + notes.length) % notes.length;
+    return { note: notes[idx], index: idx, total: notes.length };
   }
 
   const key = {
@@ -292,19 +439,66 @@
     return S.staff.reduce((s, x) => s + (Number(x.salary) || 0), 0);
   }
 
-  /* ---------- Accurate Solar Prayer Times (Lalmonirhat Sadar, UTC+6, Hanafi) ---------- */
-  function calcPrayerTimes(date = new Date()) {
+  /* ---------- Accurate Solar Prayer Times + Open Custom Editor (Lalmonirhat Sadar, UTC+6, Hanafi) ---------- */
+  const PRAYER_META = [
+    { id: "fajr", name: "ফজর", gen: "ফজরের", icon: "🌅" },
+    { id: "dhuhr", name: "যোহর", gen: "যোহরের", icon: "☀️" },
+    { id: "asr", name: "আসর", gen: "আসরের", icon: "🌤️" },
+    { id: "maghrib", name: "মাগরিব", gen: "মাগরিবের", icon: "🌇" },
+    { id: "isha", name: "এশা", gen: "এশার", icon: "🌙" }
+  ];
+
+  function hijriDualNode(date = new Date()) {
+    const frag = document.createDocumentFragment();
+    frag.append(
+      h("span", { dir: "ltr" }, hijriDateStr(date)),
+      h("span", { class: "hijri-sep", "aria-hidden": "true" }, " · "),
+      h("span", { dir: "rtl", lang: "ar", class: "ar-font" }, hijriArabicStr(date))
+    );
+    return frag;
+  }
+
+  const minToHHMM = m => {
+    const wrap = ((Math.round(m) % 1440) + 1440) % 1440;
+    return p2(Math.floor(wrap / 60)) + ":" + p2(wrap % 60);
+  };
+
+  const hhmmToMin = str => {
+    if (!str || typeof str !== "string") return null;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(str.trim());
+    if (!m) return null;
+    const hh = Number(m[1]), mm = Number(m[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+    return hh * 60 + mm;
+  };
+
+  const fmtMinBn = (m, withPeriod = false) => {
+    const wrap = ((Math.round(m) % 1440) + 1440) % 1440;
+    const hh = Math.floor(wrap / 60), mm = wrap % 60;
+    const h12 = hh % 12 || 12;
+    const time = toBnDigits(h12) + ":" + toBnDigits(p2(mm));
+    if (!withPeriod) return time;
+    const per = hh < 4 ? "রাত" : hh < 6 ? "ভোর" : hh < 12 ? "সকাল" : hh < 15 ? "দুপুর" : hh < 18 ? "বিকাল" : hh < 20 ? "সন্ধ্যা" : "রাত";
+    return per + " " + time;
+  };
+
+  const fmtDurBn = mins => {
+    const m = Math.max(0, Math.round(mins));
+    const h = Math.floor(m / 60), r = m % 60;
+    if (h > 0 && r > 0) return `${toBnDigits(h)} ঘণ্টা ${toBnDigits(r)} মিনিট`;
+    if (h > 0) return `${toBnDigits(h)} ঘণ্টা`;
+    return `${toBnDigits(r)} মিনিট`;
+  };
+
+  function calcDefaultPrayerMinutes(date = new Date()) {
     const lat = Number(CFG.LAT) || 25.9165;
     const lng = Number(CFG.LNG) || 89.4500;
     const tz = 6; // Asia/Dhaka UTC+6
 
-    const start = new Date(date.getFullYear(), 0, 0);
-    const diff = date - start;
-    const dayOfYear = Math.floor(diff / 86400000);
+    const dayOfYear = getDayOfYearDhaka(date);
     const D2R = Math.PI / 180;
     const R2D = 180 / Math.PI;
 
-    // Equation of time & solar declination (NOAA approximation)
     const gamma = (2 * Math.PI / 365) * (dayOfYear - 1);
     const eqTime = 229.18 * (0.000075 + 0.001868 * Math.cos(gamma) - 0.032077 * Math.sin(gamma)
       - 0.014615 * Math.cos(2 * gamma) - 0.040849 * Math.sin(2 * gamma));
@@ -317,43 +511,210 @@
     function hourAngle(altDeg) {
       const cosH = (Math.sin(altDeg * D2R) - Math.sin(lat * D2R) * Math.sin(decl * D2R)) /
         (Math.cos(lat * D2R) * Math.cos(decl * D2R));
-      const clamped = Math.max(-1, Math.min(1, cosH));
-      return Math.acos(clamped) * R2D * 4; // minutes
+      return Math.acos(Math.max(-1, Math.min(1, cosH))) * R2D * 4;
     }
 
-    // Hanafi Asr shadow factor = 2
     const asrAlt = Math.atan(1 / (2 + Math.tan(Math.abs(lat - decl) * D2R))) * R2D;
-    const fajrMin = solarNoonMin - hourAngle(-18);
-    const sunriseMin = solarNoonMin - hourAngle(-0.833);
-    const dhuhrMin = solarNoonMin + 2; // 2 min precaution
-    const asrMin = solarNoonMin + hourAngle(asrAlt);
-    const maghribMin = solarNoonMin + hourAngle(-0.833) + 1;
-    const ishaMin = solarNoonMin + hourAngle(-18);
+    const fajr = Math.round(solarNoonMin - hourAngle(-18));
+    const sunrise = Math.round(solarNoonMin - hourAngle(-0.833));
+    const dhuhr = Math.round(solarNoonMin + 2);
+    const asr = Math.round(solarNoonMin + hourAngle(asrAlt));
+    const maghrib = Math.round(solarNoonMin + hourAngle(-0.833) + 1);
+    const isha = Math.round(solarNoonMin + hourAngle(-18));
 
-    const list = [
-      { id: "fajr", name: "ফজর", min: Math.round(fajrMin) },
-      { id: "sunrise", name: "সূর্যোদয়", min: Math.round(sunriseMin) },
-      { id: "dhuhr", name: "যোহর", min: Math.round(dhuhrMin) },
-      { id: "asr", name: "আসর", min: Math.round(asrMin) },
-      { id: "maghrib", name: "মাগরিব", min: Math.round(maghribMin) },
-      { id: "isha", name: "ইশা", min: Math.round(ishaMin) }
-    ];
+    return {
+      fajr: { start: fajr, end: sunrise, jamaat: "" },
+      sunrise: { start: sunrise },
+      dhuhr: { start: dhuhr, end: asr, jamaat: "" },
+      asr: { start: asr, end: maghrib, jamaat: "" },
+      maghrib: { start: maghrib, end: isha, jamaat: "" },
+      isha: { start: isha, end: 30, jamaat: "" } // 00:30 AM default end time (customizable by anyone)
+    };
+  }
 
-    const nowMin = date.getHours() * 60 + date.getMinutes();
-    let next = list.find(p => p.id !== "sunrise" && p.min > nowMin);
-    if (!next) next = Object.assign({}, list[0], { tomorrow: true });
+  function loadCustomPrayerTimes() {
+    try {
+      const raw = localStorage.getItem(PRAYER_CUSTOM_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch (_) {}
+    if (S.prayerTimes && typeof S.prayerTimes === "object") return S.prayerTimes;
+    return null;
+  }
 
-    const fmtMin = m => {
-      const wrap = ((m % 1440) + 1440) % 1440;
-      const hh = Math.floor(wrap / 60), mm = wrap % 60;
-      const h12 = hh % 12 || 12;
-      const per = hh < 12 ? "ভোর" : hh < 15 ? "দুপুর" : hh < 18 ? "বিকাল" : hh < 20 ? "সন্ধ্যা" : "রাত";
-      const d = new Date();
-      d.setHours(hh, mm, 0, 0);
-      return bn(h12) + ":" + p2(mm).replace(/\d/g, c => "০১২৩৪৫৬৭৮৯"[+c]);
+  function saveCustomPrayerTimes(obj) {
+    try { localStorage.setItem(PRAYER_CUSTOM_KEY, JSON.stringify(obj)); } catch (_) {}
+    S.prayerTimes = obj;
+  }
+
+  function resetCustomPrayerTimes() {
+    try { localStorage.removeItem(PRAYER_CUSTOM_KEY); } catch (_) {}
+    delete S.prayerTimes;
+  }
+
+  function isInInterval(nowMin, startMin, endMin) {
+    if (startMin === endMin) return false;
+    if (startMin < endMin) return nowMin >= startMin && nowMin < endMin;
+    // Crosses midnight (e.g. Isha 18:39 -> 00:30)
+    return nowMin >= startMin || nowMin < endMin;
+  }
+
+  function minutesUntil(fromMin, toMin) {
+    return ((toMin - fromMin) % 1440 + 1440) % 1440;
+  }
+
+  function calcPrayerTimes(date = new Date()) {
+    const def = calcDefaultPrayerMinutes(date);
+    const custom = loadCustomPrayerTimes();
+    const isCustom = !!(custom && Object.keys(custom).length);
+
+    const resolve = (id, field) => {
+      if (custom && custom[id] && custom[id][field]) {
+        const m = hhmmToMin(custom[id][field]);
+        if (m !== null) return m;
+      }
+      return def[id][field];
     };
 
-    return { list: list.map(p => Object.assign({}, p, { label: fmtMin(p.min), isNext: next.id === p.id })), next: Object.assign({}, next, { label: fmtMin(next.min) }) };
+    const sunriseMin = resolve("sunrise", "start");
+    const prayers = PRAYER_META.map(meta => {
+      const start = resolve(meta.id, "start");
+      const end = resolve(meta.id, "end");
+      const jamaat = (custom && custom[meta.id] && custom[meta.id].jamaat) ? String(custom[meta.id].jamaat).trim() : "";
+      const jamaatMin = hhmmToMin(jamaat);
+      return {
+        id: meta.id,
+        name: meta.name,
+        gen: meta.gen,
+        icon: meta.icon,
+        start, end,
+        startHHMM: minToHHMM(start),
+        endHHMM: minToHHMM(end),
+        label: fmtMinBn(start),
+        startFull: fmtMinBn(start, true),
+        endLabel: fmtMinBn(end),
+        endFull: fmtMinBn(end, true),
+        jamaatHHMM: jamaat,
+        jamaatLabel: jamaatMin !== null ? fmtMinBn(jamaatMin) : jamaat
+      };
+    });
+
+    const dp = getDhakaParts(date);
+    const nowMin = dp.hour * 60 + dp.minute;
+
+    // Determine active prayer waqt (supports midnight wrap like Isha 18:39 -> 00:30)
+    let current = prayers.find(p => isInInterval(nowMin, p.start, p.end)) || null;
+    // Determine next upcoming prayer start (chronologically soonest start strictly after nowMin)
+    let next = null;
+    if (current) {
+      const cIdx = prayers.findIndex(p => p.id === current.id);
+      next = prayers[(cIdx + 1) % prayers.length];
+    } else {
+      let bestDist = 9999;
+      prayers.forEach(p => {
+        const d = minutesUntil(nowMin, p.start);
+        if (d > 0 && d < bestDist) { bestDist = d; next = p; }
+      });
+      if (!next) next = prayers[0];
+    }
+
+    const remMin = current ? minutesUntil(nowMin, current.end) : minutesUntil(nowMin, next.start);
+    const remText = fmtDurBn(remMin);
+
+    let statusTitle = "";
+    let statusSub = "";
+    let chipText = "";
+    if (current) {
+      statusTitle = `এখন ${current.gen} ওয়াক্ত চলছে (${current.endFull} পর্যন্ত)`;
+      statusSub = `ওয়াক্ত শেষ হলে ${next.gen} ওয়াক্ত শুরু ${next.startFull} টায় · বাকি ${remText}`;
+      chipText = `${current.name} চলছে · ${current.endLabel} পর্যন্ত`;
+    } else {
+      const afterText = (nowMin >= hhmmToMin(prayers[4].endHHMM) && nowMin < prayers[0].start)
+        ? "এশার ওয়াক্ত শেষ হয়েছে"
+        : (nowMin >= sunriseMin && nowMin < prayers[1].start)
+          ? "ফজরের ওয়াক্ত শেষ (সূর্যোদয়)"
+          : "পরবর্তী ওয়াক্তের অপেক্ষায়";
+      statusTitle = `${afterText} · এরপর ${next.gen} ওয়াক্ত শুরু ${next.startFull} টায়`;
+      statusSub = `${next.name} শুরু হতে বাকি ${remText}`;
+      chipText = `${next.name} শুরু: ${next.label}`;
+    }
+
+    // Also provide 6-slot list (5 prayers + sunrise) for the Prayer Times card
+    const list = [
+      Object.assign({}, prayers[0], { isCurrent: current?.id === "fajr", isNext: !current && next?.id === "fajr" }),
+      { id: "sunrise", name: "সূর্যোদয়", icon: "🌄", start: sunriseMin, label: fmtMinBn(sunriseMin), startFull: fmtMinBn(sunriseMin, true), endLabel: "", endFull: "", jamaatLabel: "", isCurrent: false, isNext: false },
+      Object.assign({}, prayers[1], { isCurrent: current?.id === "dhuhr", isNext: !current && next?.id === "dhuhr" }),
+      Object.assign({}, prayers[2], { isCurrent: current?.id === "asr", isNext: !current && next?.id === "asr" }),
+      Object.assign({}, prayers[3], { isCurrent: current?.id === "maghrib", isNext: !current && next?.id === "maghrib" }),
+      Object.assign({}, prayers[4], { isCurrent: current?.id === "isha", isNext: !current && next?.id === "isha" })
+    ];
+
+    return {
+      list, prayers, sunriseMin, sunriseLabel: fmtMinBn(sunriseMin),
+      sunriseHHMM: minToHHMM(sunriseMin),
+      current, next, remMin, remText,
+      statusTitle, statusSub, chipText,
+      nowLabel: fmtMinBn(nowMin, true),
+      isCustom
+    };
+  }
+
+  function openPrayerEditModal() {
+    const pt = calcPrayerTimes(new Date());
+    const rows = pt.prayers.map(p => ({
+      id: p.id,
+      name: p.name,
+      start: h("input", { type: "time", value: p.startHHMM }),
+      end: h("input", { type: "time", value: p.endHHMM }),
+      jamaat: h("input", { type: "time", value: p.jamaatHHMM || "" })
+    }));
+    const sunriseIn = h("input", { type: "time", value: pt.sunriseHHMM });
+    const hijriOffSel = h("select", {},
+      [[-2, "−২ দিন"], [-1, "−১ দিন (বাংলাদেশ ডিফল্ট)"], [0, "০ (সৌদি/উম্মুল কুরা)"], [1, "+১ দিন"], [2, "+২ দিন"]].map(([v, l]) =>
+        h("option", { value: String(v), selected: getHijriOffset() === v }, l)
+      )
+    );
+
+    const grid = h("div", { class: "pt-edit-grid" },
+      h("div", { class: "pt-edit-head" }, h("span", {}, "ওয়াক্ত"), h("span", {}, "শুরু"), h("span", {}, "শেষ"), h("span", {}, "জামাত (ঐচ্ছিক)")),
+      ...rows.map(r => h("div", { class: "pt-edit-row" }, h("strong", {}, r.name), r.start, r.end, r.jamaat)),
+      h("div", { class: "pt-edit-row" }, h("strong", {}, "সূর্যোদয়"), sunriseIn, h("span", { class: "nm", style: "grid-column:span 2;align-self:center" }, "ফজর শেষের সূচক"))
+    );
+
+    const resetBtn = h("button", { type: "button", class: "btn sm", onclick: () => {
+      resetCustomPrayerTimes();
+      setHijriOffset(-1);
+      if (edit) save();
+      else render();
+      document.querySelectorAll(".mdl").forEach(m => m.remove());
+      toast("লালমনিরহাটের স্বয়ংক্রিয় ডিফল্ট সময় ফিরিয়ে আনা হয়েছে ✓");
+    } }, "↺ ডিফল্ট সময়ে ফিরুন");
+
+    modal("নামাজের সময় পরিবর্তন (যে কেউ পরিবর্তন করতে পারবেন)", [
+      h("p", { class: "sub-note", style: "margin:0" }, "এশার শেষ সময় রাত ১২:৩০ (00:30) বা সুবিধামতো নির্ধারণ করুন। পরিবর্তন সাথে সাথেই ওপরে ও সময়সূচিতে আপডেট হবে।"),
+      grid,
+      h("label", { class: "fl mt-12" }, "হিজরি তারিখ সমন্বয় (চাঁদ দেখা অনুযায়ী)", hijriOffSel),
+      h("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap" },
+        resetBtn,
+        h("span", { class: "nm", style: "font-size:0.8rem" }, edit ? "এডমিন মোড: সবার জন্য ডেটাবেসে সেভ হবে" : "এই ডিভাইসে তাৎক্ষণিক সংরক্ষণ হবে")
+      )
+    ], "সংরক্ষণ করুন", () => {
+      const customObj = { sunrise: { start: sunriseIn.value || pt.sunriseHHMM } };
+      for (const r of rows) {
+        if (!r.start.value || !r.end.value) return `${r.name} এর শুরু ও শেষের সময় দিন।`;
+        customObj[r.id] = { start: r.start.value, end: r.end.value, jamaat: r.jamaat.value || "" };
+      }
+      saveCustomPrayerTimes(customObj);
+      setHijriOffset(Number(hijriOffSel.value));
+      if (edit) {
+        save();
+      } else {
+        render();
+        toast("নামাজের সময় সফলভাবে পরিবর্তন হয়েছে ✓");
+      }
+    });
   }
 
   /* ---------- Theme Handling ---------- */
@@ -725,7 +1086,8 @@
       ["govt", GOV]
     ];
     if (S.subsPublic || edit) v.push(["subs", "মুসল্লি চাঁদা"]);
-    v.push(["about", "নামাজ ও যাকাত"]);
+    v.push(["about", "নামাজের সময়"]);
+    v.push(["edu", "শিক্ষা"]);
     if (edit) v.push(["edit", "⚙ সম্পাদনা"]);
     return v;
   };
@@ -1490,8 +1852,8 @@
     if (dnBox) {
       if (!S.donate.length) {
         dnBox.replaceChildren(h("div", { class: "card", style: "grid-column:1/-1;text-align:center" },
-          h("p", { style: "margin:0 0 10px;color:var(--muted)" }, "অনলাইন ডোনেশনের বিকাশ/নগদ/ব্যাংক নম্বর শীঘ্রই যোগ করা হবে।"),
-          h("a", { class: "wa-btn", href: "https://wa.me/" + (CFG.WA_PHONE || "8801746446050"), target: "_blank", rel: "noopener" }, "💬 দান করতে হোয়াটসঅ্যাপে যোগাযোগ করুন")
+          h("p", { style: "margin:0;color:var(--muted)" }, "অনলাইন ডোনেশনের বিকাশ/নগদ/ব্যাংক নম্বর শীঘ্রই যোগ করা হবে।"),
+          h("p", { style: "margin:6px 0 0;font-size:0.86rem;color:var(--ink-secondary)" }, "সরাসরি মসজিদ কমিটির কাছে অথবা শুক্রবারের জুমার কৌটায় দান জমা দিতে পারেন। জাযাকাল্লাহু খাইরান।")
         ));
       } else {
         dnBox.replaceChildren(...S.donate.map((d, i) => {
@@ -1542,7 +1904,8 @@
     }
 
     docsView();
-    renderAboutPrayerZakat();
+    renderAboutPrayer();
+    renderEducation();
   }
 
   /* ---------- Members / Subscriptions ---------- */
@@ -1676,79 +2039,248 @@
     memList();
   }
 
-  /* ---------- Prayer Times, About & Zakat Calculator ---------- */
-  function renderAboutPrayerZakat() {
+  /* ---------- Prayer Times & About (Zakat calculator removed per request) ---------- */
+  function renderAboutPrayer() {
     const ab = $("aboutText");
     if (ab) ab.textContent = S.about || "বাইতুস সালাম জামে মসজিদ — রামজীবন, মন্ডলপাড়া, সদর, লালমনিরহাট। মসজিদের আয়-ব্যয়ের হিসাব জনসাধারণের সামনে স্বচ্ছভাবে তুলে ধরার জন্য এই অনলাইন পোর্টালটি পরিচালিত হয়।";
 
     const pBox = $("prayerBox");
     if (pBox) {
       const pt = calcPrayerTimes(new Date());
-      const hijri = hijriDateStr();
       pBox.replaceChildren(
-        h("div", { class: "section-head", style: "margin-bottom:4px" },
+        h("div", { class: "section-head", style: "margin-bottom:8px" },
           h("div", {},
-            h("strong", {}, "আজকের আনুমানিক নামাজের সময় (লালমনিরহাট সদর)"),
-            h("span", { class: "nm" }, dmy(new Date()) + (hijri ? " · " + hijri : ""))
+            h("strong", { style: "font-size:1.05rem" }, "নামাজের সময়সূচি (লালমনিরহাট সদর)"),
+            h("span", { class: "nm" }, `${dmy(new Date())} · `, hijriDualNode(new Date()))
           ),
-          h("span", { class: "badge i" }, `পরবর্তী: ${pt.next.name} (${pt.next.label})`)
+          h("button", { class: "btn sm primary pill", onclick: openPrayerEditModal }, "✎ সময় পরিবর্তন করুন")
+        ),
+        h("div", { class: "waqt-live-inline" },
+          h("span", { class: "waqt-pulse" }),
+          h("div", {},
+            h("strong", {}, pt.statusTitle),
+            h("div", { class: "nm", style: "color:inherit;opacity:0.88" }, pt.statusSub)
+          )
         ),
         h("div", { class: "prayer-grid" }, pt.list.map(s =>
-          h("div", { class: "p-slot" + (s.isNext ? " next" : "") },
-            h("small", {}, s.name),
-            h("b", {}, s.label)
+          h("div", { class: "p-slot" + (s.isCurrent ? " current" : s.isNext ? " next" : "") },
+            h("small", {}, (s.icon ? s.icon + " " : "") + s.name),
+            h("b", {}, s.label),
+            s.endLabel ? h("span", { class: "p-end" }, `শেষ: ${s.endLabel}`) : h("span", { class: "p-end" }, "ফজর শেষ"),
+            s.jamaatLabel ? h("span", { class: "p-jamaat" }, `জামাত: ${s.jamaatLabel}`) : "",
+            s.isCurrent ? h("span", { class: "p-badge" }, "চলছে") : s.isNext ? h("span", { class: "p-badge" }, "পরবর্তী") : ""
           )
         )),
-        h("p", { class: "sub-note mt-12", style: "margin-bottom:0" }, "সূর্যের অবস্থানভিত্তিক আনুমানিক সময় (হানাফি আসর)। জামাতের চূড়ান্ত সময়ের জন্য মসজিদের ঘড়ি অনুসরণ করুন।")
+        h("p", { class: "sub-note mt-12", style: "margin-bottom:0" },
+          pt.isCustom
+            ? "কাস্টম নির্ধারিত সময় দেখানো হচ্ছে। যে কেউ উপরের ‘✎ সময় পরিবর্তন করুন’ বাটনে ক্লিক করে সময় পরিবর্তন বা ডিফল্ট সময়ে ফিরতে পারবেন।"
+            : "সূর্যের অবস্থানভিত্তিক আনুমানিক সময় (হানাফি আসর, এশার শেষ ডিফল্ট রাত ১২:৩০)। যে কেউ ‘✎ সময় পরিবর্তন করুন’ বাটনে ক্লিক করে মসজিদের সময় সেট করতে পারবেন।"
+        )
+      );
+    }
+  }
+
+  /* ---------- Islamic Education Section (শিক্ষা) ---------- */
+  function renderEducation() {
+    const box = $("eduBox");
+    if (!box) return;
+    const E = IC.EDUCATION || {};
+
+    const tabs = [
+      ["namaz", "🤲 নামাজের দোয়া"],
+      ["wudu", "💧 অজু ভাঙ্গার কারণ"],
+      ["roza", "🌙 রোজা ভাঙ্গার কারণ"],
+      ["zakat", "💎 যাকাতের তাৎপর্য"]
+    ];
+
+    const switcher = h("div", { class: "edu-tabs", role: "tablist", "aria-label": "ইসলামিক শিক্ষার বিষয়" },
+      tabs.map(([id, lbl]) =>
+        h("button", {
+          role: "tab",
+          class: "edu-tab-btn",
+          "aria-selected": String(eduTab === id),
+          onclick: () => { eduTab = id; renderEducation(); }
+        }, lbl)
+      )
+    );
+
+    const content = h("div", { class: "edu-content" });
+
+    if (eduTab === "namaz") {
+      const list = E.namazDua || [];
+      content.append(
+        h("p", { class: "sub-note" }, "নামাজের মধ্যে ও সালাম ফেরানোর পর পাঠ করার প্রয়োজনীয় মাসনুন দোয়াসমূহ আরবি, বাংলা উচ্চারণ ও অর্থসহ নিচে দেওয়া হলো।"),
+        h("div", { class: "edu-grid" }, list.map(d =>
+          h("article", { class: "edu-card dua-card" },
+            h("h3", { class: "edu-card-title" }, d.title),
+            d.ar ? h("div", { class: "arabic-box", dir: "rtl", lang: "ar" }, d.ar) : "",
+            d.pron ? h("p", { class: "edu-pron" }, h("strong", {}, "উচ্চারণ: "), d.pron) : "",
+            d.meaning ? h("p", { class: "edu-meaning" }, h("strong", {}, "অর্থ: "), d.meaning) : ""
+          )
+        ))
+      );
+    } else if (eduTab === "wudu") {
+      const W = E.wuduBreak || {};
+      content.append(
+        h("div", { class: "edu-intro-banner" }, W.intro || ""),
+        h("div", { class: "edu-num-list" }, (W.reasons || []).map((r, idx) =>
+          h("div", { class: "edu-num-card" },
+            h("span", { class: "edu-num" }, toBnDigits(idx + 1)),
+            h("div", {},
+              h("strong", {}, r.title),
+              h("p", {}, r.desc)
+            )
+          )
+        )),
+        (W.notes && W.notes.length) ? h("div", { class: "edu-tip-box mt-16" },
+          h("strong", {}, "জরুরি জ্ঞাতব্য নোট:"),
+          h("ul", {}, W.notes.map(n => h("li", {}, n)))
+        ) : ""
+      );
+    } else if (eduTab === "roza") {
+      const R = E.rozaBreak || {};
+      content.append(
+        h("div", { class: "edu-intro-banner" }, R.intro || ""),
+        R.bothKazaKaffara ? h("div", { class: "edu-card edu-danger mt-12" },
+          h("h3", { class: "edu-card-title" }, R.bothKazaKaffara.title),
+          h("ul", { class: "edu-bullets" }, R.bothKazaKaffara.items.map(it => h("li", {}, it))),
+          h("p", { class: "edu-footnote" }, R.bothKazaKaffara.note)
+        ) : "",
+        R.onlyKaza ? h("div", { class: "edu-card edu-warn mt-12" },
+          h("h3", { class: "edu-card-title" }, R.onlyKaza.title),
+          h("ul", { class: "edu-bullets" }, R.onlyKaza.items.map(it => h("li", {}, it)))
+        ) : "",
+        R.doesNotBreak ? h("div", { class: "edu-card edu-ok mt-12" },
+          h("h3", { class: "edu-card-title" }, R.doesNotBreak.title),
+          h("ul", { class: "edu-bullets" }, R.doesNotBreak.items.map(it => h("li", {}, it)))
+        ) : ""
+      );
+    } else if (eduTab === "zakat") {
+      const Z = E.zakatSignificance || {};
+      content.append(
+        h("div", { class: "edu-intro-banner" }, Z.intro || ""),
+        h("div", { class: "edu-grid mt-12" }, (Z.quranHadith || []).map(q =>
+          h("div", { class: "edu-card" },
+            h("div", { class: "arabic-box", dir: "rtl", lang: "ar" }, q.ar),
+            h("p", { class: "edu-meaning", style: "margin-bottom:0" }, q.bn)
+          )
+        )),
+        h("h3", { class: "sub-title mt-20" }, "যাকাতের আত্মিক ও সামাজিক গুরুত্ব"),
+        h("div", { class: "edu-grid" }, (Z.benefits || []).map((b, i) =>
+          h("div", { class: "edu-num-card" },
+            h("span", { class: "edu-num" }, toBnDigits(i + 1)),
+            h("div", {}, h("strong", {}, b.title), h("p", {}, b.desc))
+          )
+        )),
+        Z.eightCategories ? h("div", { class: "edu-card mt-16" },
+          h("h3", { class: "edu-card-title" }, Z.eightCategories.title),
+          h("ul", { class: "edu-bullets two-col-ul" }, Z.eightCategories.items.map(it => h("li", {}, it)))
+        ) : "",
+        Z.etiquette ? h("div", { class: "edu-tip-box mt-16" },
+          h("strong", {}, "মসজিদ ও যাকাত বিষয়ক সতর্কতা:"),
+          h("p", { style: "margin:4px 0 0" }, Z.etiquette)
+        ) : ""
       );
     }
 
-    const zBox = $("zakatBox");
-    if (zBox) {
-      const gRate = h("input", { type: "number", value: String(S.rates.gold), inputmode: "decimal" });
-      const sRate = h("input", { type: "number", value: String(S.rates.silver), inputmode: "decimal" });
-      const cash = h("input", { type: "number", value: "0", inputmode: "decimal" });
-      const bank = h("input", { type: "number", value: "0", inputmode: "decimal" });
-      const goldG = h("input", { type: "number", value: "0", inputmode: "decimal" });
-      const silverG = h("input", { type: "number", value: "0", inputmode: "decimal" });
-      const goods = h("input", { type: "number", value: "0", inputmode: "decimal" });
-      const debt = h("input", { type: "number", value: "0", inputmode: "decimal" });
-      const basis = h("select", {},
-        h("option", { value: "silver" }, "রূপার নিসাব (৬১২.৩৬ গ্রাম / ৫২.৫ তোলা)"),
-        h("option", { value: "gold" }, "স্বর্ণের নিসাব (৮৭.৪৮ গ্রাম / ৭.৫ তোলা)")
-      );
-      const out = h("div", { class: "zr" });
+    box.replaceChildren(switcher, content);
+  }
 
-      const calc = () => {
-        const gr = Number(gRate.value) || 0, sr = Number(sRate.value) || 0;
-        const totalAssets = (Number(cash.value) || 0) + (Number(bank.value) || 0) +
-          (Number(goldG.value) || 0) * gr + (Number(silverG.value) || 0) * sr + (Number(goods.value) || 0);
-        const net = Math.max(0, totalAssets - (Number(debt.value) || 0));
-        const nisab = basis.value === "gold" ? 87.48 * gr : 612.36 * sr;
-        const payable = net >= nisab && nisab > 0 ? net * 0.025 : 0;
-        out.replaceChildren(
-          h("div", {}, `মোট সম্পদ: ${fmt(totalAssets)} · বাদ ঋণ: ${fmt(Number(debt.value) || 0)}`),
-          h("div", {}, `যাকাতযোগ্য নিট সম্পদ: ${fmt(net)} · নিসাব: ${fmt(nisab)}`),
-          h("div", { class: "zt" }, payable > 0 ? `প্রদেয় যাকাত (২.৫%): ${fmtExact(payable)}` : "নিসাবের নিচে থাকায় যাকাত ফরজ নয়")
-        );
-      };
-      [gRate, sRate, cash, bank, goldG, silverG, goods, debt, basis].forEach(el => el.addEventListener("input", calc));
-      calc();
+  /* ---------- Daily Rotating Islamic Note + Special Occasion Greeting Popup ---------- */
+  function openIslamicWelcomePopup(forceOccasionOnly = false) {
+    // Avoid stacking duplicate Islamic popups
+    document.querySelectorAll(".islamic-mdl").forEach(m => m.remove());
 
-      zBox.replaceChildren(
-        h("div", { class: "zg" },
-          h("label", { class: "fl" }, "স্বর্ণের দর (প্রতি গ্রাম ৳)", gRate),
-          h("label", { class: "fl" }, "রূপার দর (প্রতি গ্রাম ৳)", sRate),
-          h("label", { class: "fl" }, "নগদ টাকা (৳)", cash),
-          h("label", { class: "fl" }, "ব্যাংক / সঞ্চয় (৳)", bank),
-          h("label", { class: "fl" }, "স্বর্ণ (গ্রাম)", goldG),
-          h("label", { class: "fl" }, "রূপা (গ্রাম)", silverG),
-          h("label", { class: "fl" }, "ব্যবসায়িক পণ্য ও বিনিয়োগ (৳)", goods),
-          h("label", { class: "fl" }, "পরিশোধযোগ্য ঋণ (৳)", debt),
-          h("label", { class: "fl", style: "grid-column:1/-1" }, "নিসাবের মানদণ্ড", basis)
+    const occ = detectOccasion(new Date());
+    const hp = getHijriParts(new Date());
+    const noteObj = getDailyNote(activeNoteOffset);
+    const bg = h("div", { class: "mdl islamic-mdl", role: "dialog", "aria-modal": "true", "aria-label": "আজকের ইসলামিক শুভেচ্ছা ও নোট" });
+    const close = () => { bg.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = e => { if (e.key === "Escape") close(); };
+
+    const noteArea = h("div", { class: "inote-body" });
+    const fillNote = () => {
+      const cur = getDailyNote(activeNoteOffset);
+      if (!cur) return;
+      const n = cur.note;
+      noteArea.replaceChildren(
+        h("div", { class: "inote-meta-row" },
+          h("span", { class: "inote-cat" }, n.cat),
+          h("span", { class: "inote-idx" }, `নোট ${toBnDigits(cur.index + 1)} / ${toBnDigits(cur.total)}`)
         ),
-        out
+        n.ar ? h("div", { class: "inote-arabic", dir: "rtl", lang: "ar" }, n.ar) : "",
+        h("p", { class: "inote-bn" }, `“${n.bn}”`),
+        h("div", { class: "inote-ref" }, `— ${n.ref}`),
+        n.tip ? h("div", { class: "inote-tip" }, h("span", {}, "✨ আমল: "), n.tip) : ""
       );
+    };
+    fillNote();
+
+    const occasionBlock = occ ? h("div", { class: "occ-greet-block" },
+      h("div", { class: "occ-badge-row" }, h("span", { class: "occ-badge" }, `✦ ${occ.badge} ✦`)),
+      h("div", { class: "occ-ar", dir: "rtl", lang: "ar" }, occ.arabic),
+      h("h2", { class: "occ-title" }, occ.title),
+      h("p", { class: "occ-msg" }, occ.message)
+    ) : h("div", { class: "inote-salam-block" },
+      h("div", { class: "occ-ar", dir: "rtl", lang: "ar" }, "السَّلَامُ عَلَيْكُمْ وَرَحْمَةُ اللهِ وَبَرَكَاتُهُ"),
+      h("div", { class: "inote-salam-sub" }, "আসসালামু আলাইকুম · আজকের ইসলামিক নোট")
+    );
+
+    const copyBtn = h("button", { class: "btn sm", type: "button", onclick: async () => {
+      const cur = getDailyNote(activeNoteOffset);
+      if (!cur) return;
+      const n = cur.note;
+      const txt = `${occ ? occ.title + "\n\n" : ""}${n.ar}\n"${n.bn}" — ${n.ref}\n${n.tip ? "আমল: " + n.tip + "\n" : ""}\n(${hijriDualStr(new Date())}) — বাইতুস সালাম জামে মসজিদ`;
+      try {
+        await navigator.clipboard.writeText(txt);
+        copyBtn.textContent = "কপি হয়েছে ✓";
+        setTimeout(() => copyBtn.textContent = "📋 কপি", 2000);
+      } catch (_) {
+        toast("নোটটি কপি করা যায়নি।");
+      }
+    } }, "📋 কপি");
+
+    const archSvg = '<svg viewBox="0 0 120 26" class="inote-divider" aria-hidden="true"><path d="M2 13h44m28 0h44" stroke="currentColor" stroke-width="1.2" opacity="0.45"/><path d="M60 3l3.2 6.8 6.8 3.2-6.8 3.2L60 23l-3.2-6.8L50 13l6.8-3.2z" fill="currentColor" opacity="0.8"/></svg>';
+    const dividerWrap = h("div", { class: "inote-divider-wrap" });
+    dividerWrap.innerHTML = archSvg;
+
+    const card = h("div", { class: "inote-card" },
+      h("div", { class: "inote-geo-bg", "aria-hidden": "true" }),
+      h("button", { class: "inote-close", "aria-label": "বন্ধ করুন", onclick: close }, "✕"),
+      h("div", { class: "inote-inner" },
+        h("div", { class: "inote-top-date" },
+          h("span", {}, hijriDateStr(new Date())),
+          h("span", { class: "inote-top-sep" }, "•"),
+          h("span", { dir: "rtl", lang: "ar", class: "ar-font" }, hijriArabicStr(new Date()))
+        ),
+        occasionBlock,
+        forceOccasionOnly ? "" : dividerWrap,
+        forceOccasionOnly ? "" : noteArea,
+        h("div", { class: "inote-foot" },
+          !forceOccasionOnly ? h("div", { class: "inote-nav" },
+            h("button", { class: "btn sm", type: "button", onclick: () => { activeNoteOffset--; fillNote(); } }, "← আগেরটি"),
+            copyBtn,
+            h("button", { class: "btn sm", type: "button", onclick: () => { activeNoteOffset++; fillNote(); } }, "পরেরটি →")
+          ) : "",
+          h("button", { class: "btn primary pill inote-ok", type: "button", onclick: close }, occ ? "মাশাআল্লাহ · প্রবেশ করুন" : "জাযাকাল্লাহু খাইরান · বন্ধ করুন")
+        )
+      )
+    );
+
+    bg.append(card);
+    bg.addEventListener("click", e => { if (e.target === bg) close(); });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(bg);
+  }
+
+  function setOccasionPreview(key) {
+    previewOccasion = key;
+    applyOccasionTheme();
+    render();
+    if (key !== "none") {
+      openIslamicWelcomePopup(false);
+    } else {
+      toast("স্বাভাবিক দিনের থিমে ফিরে এসেছেন");
     }
   }
 
@@ -1855,8 +2387,6 @@
 
   function settingsBlock() {
     const cn = h("input", { value: S.cashier, placeholder: "ক্যাশিয়ারের নাম" });
-    const gIn = h("input", { type: "number", value: String(S.rates.gold), placeholder: "স্বর্ণ/গ্রাম" });
-    const sIn = h("input", { type: "number", value: String(S.rates.silver), placeholder: "রূপা/গ্রাম" });
     const sf = h("input", { type: "file", accept: "image/*" });
     const lf = h("input", { type: "file", accept: "image/*" });
     const chk = h("input", { type: "checkbox" });
@@ -1866,10 +2396,6 @@
       h("b", {}, "রিপোর্ট, স্বাক্ষর ও সেটিংস"),
       h("label", { class: "chk" }, chk, h("span", {}, "মুসল্লি চাঁদা অংশ সবাই দেখতে পাবেন")),
       h("label", { class: "fl" }, "ক্যাশিয়ারের নাম", cn),
-      h("div", { class: "zg" },
-        h("label", { class: "fl" }, "স্বর্ণ দর (গ্রাম ৳)", gIn),
-        h("label", { class: "fl" }, "রূপা দর (গ্রাম ৳)", sIn)
-      ),
       h("label", { class: "fl" }, "ক্যাশিয়ারের স্বাক্ষরের ছবি", sf),
       S.sig ? h("div", { class: "pv" }, h("img", { src: S.sig, alt: "স্বাক্ষর" }), h("button", { class: "x", onclick: () => { S.sig = ""; save(); } }, "✕ সরান")) : "",
       h("label", { class: "fl" }, "সরকারি লোগো", lf),
@@ -1878,7 +2404,6 @@
         try {
           S.cashier = cn.value.trim() || CFG.DEFAULT_CASHIER;
           S.subsPublic = chk.checked;
-          S.rates = { gold: Number(gIn.value) || 11976, silver: Number(sIn.value) || 150 };
           if (sf.files[0]) S.sig = await imgData(sf.files[0], 500, "image/jpeg");
           if (lf.files[0]) S.govLogo = await imgData(lf.files[0], 240, "image/png");
           save();
@@ -1978,49 +2503,105 @@
   }
 
   /* ---------- App Skeleton & Main Render ---------- */
+  function updateLivePrayerNodes() {
+    const pt = calcPrayerTimes(new Date());
+    const chip = $("topPrayerChip");
+    if (chip) {
+      chip.replaceChildren("🕌 ", h("span", { class: "pc-label" }, pt.chipText));
+    }
+    const barTitle = $("liveWaqtTitle");
+    const barSub = $("liveWaqtSub");
+    const barClock = $("liveWaqtClock");
+    if (barTitle) barTitle.textContent = pt.statusTitle;
+    if (barSub) barSub.textContent = pt.statusSub;
+    if (barClock) barClock.textContent = `বাংলাদেশ সময়: ${pt.nowLabel}`;
+    const hijriTop = $("topHijri");
+    if (hijriTop) hijriTop.replaceChildren(hijriDualNode(new Date()));
+    const hijriHero = $("heroHijri");
+    if (hijriHero) hijriHero.replaceChildren(hijriDualNode(new Date()));
+  }
+
   function buildSkeleton() {
     const pt = calcPrayerTimes(new Date());
-    const hijri = hijriDateStr();
+    const occ = applyOccasionTheme();
     const waUrl = "https://wa.me/" + (CFG.WA_PHONE || "8801746446050");
 
+    const previewItems = [
+      ["none", "স্বাভাবিক দিন"],
+      ["ramadan", "রমজান"],
+      ["eid-fitr", "ঈদুল ফিতর"],
+      ["eid-adha", "ঈদুল আযহা"],
+      ["milad", "ঈদে মিলাদুন্নবী"],
+      ["shab-e-barat", "শবে বরাত"],
+      ["shab-e-qadr", "শবে কদর"],
+      ["ashura", "আশুরা"],
+      ["jumuah", "জুমার দিন"]
+    ];
+
     return h("div", {},
-      // Top utility bar
+      // Top utility bar (NO PDF button here per user request)
       h("header", { class: "topbar" },
         h("div", { class: "brand-mini" },
           h("img", { src: "assets/icon.svg", alt: "" }),
           h("div", { class: "brand-mini-text" },
             h("strong", {}, S.mosque),
-            h("span", {}, hijri || S.address)
+            h("span", { id: "topHijri", class: "hijri-subline" }, hijriDualNode(new Date()))
           )
         ),
         h("div", { class: "topbar-actions" },
-          h("button", { class: "prayer-chip", onclick: () => go("about"), title: "নামাজের সময়সূচি দেখুন" },
-            "🕌 ", h("span", { class: "pc-label" }, pt.next.name + ": "), h("span", {}, pt.next.label)
+          h("button", { class: "prayer-chip", id: "topPrayerChip", onclick: () => go("about"), title: "নামাজের সময়সূচি দেখুন" },
+            "🕌 ", h("span", { class: "pc-label" }, pt.chipText)
           ),
-          h("button", { class: "icon-btn", onclick: () => openReportPreview("all"), title: "A4 রিপোর্ট প্রিন্ট / PDF", "aria-label": "প্রিন্ট বা PDF" }, "🖨 PDF"),
+          h("button", { class: "icon-btn", onclick: () => openIslamicWelcomePopup(false), title: "আজকের ইসলামিক নোট ও শুভেচ্ছা", "aria-label": "আজকের ইসলামিক নোট" }, "📖"),
           (() => { const b = h("button", { class: "icon-btn", id: "themeBtn", onclick: cycleTheme, title: "থিম বদলান", "aria-label": "থিম বদলান" }); b.innerHTML = themeIconSvg(); return b; })()
         )
       ),
 
-      // Hero Banner
+      // Special Occasion Greeting Strip (only shown on Ramadan, Eid, Milad, Shab-e-Barat, Jumuah, etc.)
+      occ ? h("div", { class: "occasion-banner", role: "banner" },
+        h("div", { class: "occ-banner-inner" },
+          h("div", { class: "occ-banner-text" },
+            h("span", { class: "occ-banner-icon" }, occ.icon || "🌙"),
+            h("div", {},
+              h("strong", {}, occ.shortGreet),
+              h("span", { class: "occ-banner-ar ar-font", dir: "rtl", lang: "ar" }, occ.arabic)
+            )
+          ),
+          h("button", { class: "occ-banner-btn", onclick: () => openIslamicWelcomePopup(false) }, "শুভেচ্ছা ও নোট দেখুন")
+        )
+      ) : "",
+
+      // Centered Hero Banner with enhanced 3D Mosque Image (NO WhatsApp/PDF/Map buttons on top!)
       h("div", { class: "hero-card" },
         h("img", { class: "hero-img", src: "assets/hero-mosque.jpg", alt: S.mosque }),
         h("div", { class: "hero-scrim" }),
-        h("div", { class: "hero-content" },
-          h("div", { class: "hero-text" },
+        h("div", { class: "hero-content centered" },
+          h("div", { class: "hero-text centered" },
+            occ ? h("div", { class: "hero-occ-pill" }, `${occ.icon || "🌙"} ${occ.badge}`) : "",
             h("div", { class: "hero-eyebrow" }, "স্বচ্ছ আয়-ব্যয়ের অনলাইন পোর্টাল"),
             h("h1", {}, S.mosque),
+            h("p", { class: "hero-hijri", id: "heroHijri" }, hijriDualNode(new Date())),
             h("p", { class: "hero-addr" }, "📍 " + S.address),
             h("div", { class: "hero-meta" },
               h("span", {}, "সর্বশেষ হালনাগাদ: " + (S.updated || "")),
               h("span", {}, "ক্যাশিয়ার: " + S.cashier)
             )
-          ),
-          h("div", { class: "hero-actions" },
-            h("a", { class: "hero-btn primary", href: S.mapUrl, target: "_blank", rel: "noopener" }, "📍 ম্যাপে অবস্থান"),
-            h("a", { class: "hero-btn", href: waUrl, target: "_blank", rel: "noopener" }, "💬 হোয়াটসঅ্যাপ"),
-            h("button", { class: "hero-btn", onclick: () => openReportPreview("all") }, "📄 রিপোর্ট / PDF")
           )
+        )
+      ),
+
+      // Prominent Live Prayer Waqt Status Bar (below hero, above nav)
+      h("div", { class: "live-waqt-bar", role: "status" },
+        h("div", { class: "live-waqt-left" },
+          h("span", { class: "waqt-pulse" }),
+          h("div", { class: "live-waqt-info" },
+            h("strong", { id: "liveWaqtTitle" }, pt.statusTitle),
+            h("span", { id: "liveWaqtSub" }, pt.statusSub)
+          )
+        ),
+        h("div", { class: "live-waqt-right" },
+          h("span", { class: "live-waqt-clock", id: "liveWaqtClock" }, `বাংলাদেশ সময়: ${pt.nowLabel}`),
+          h("button", { class: "btn sm waqt-edit-btn", onclick: openPrayerEditModal, title: "যেকোনো সময় পরিবর্তন করুন" }, "✎ সময় পরিবর্তন")
         )
       ),
 
@@ -2162,24 +2743,25 @@
           h("div", { id: "mtotal" })
         ),
 
-        // Prayer Times, About & Zakat
+        // Prayer Times & About (Zakat Calculator removed!)
         h("section", { "data-v": "about", hidden: true },
           h("div", { class: "section-head" }, h("h2", { class: "sec-title" }, "নামাজের সময়সূচি ও আমাদের সম্পর্কে")),
           h("div", { class: "card", id: "prayerBox" }),
-          h("div", { class: "two-col mt-16" },
-            h("div", { class: "card" },
-              h("h3", { class: "sub-title" }, "আমাদের সম্পর্কে"),
-              h("p", { class: "pre", id: "aboutText", style: "margin:0" }),
-              h("div", { class: "quick-actions" },
-                h("a", { class: "btn sm", href: S.mapUrl, target: "_blank", rel: "noopener" }, "📍 Google Maps"),
-                h("a", { class: "btn sm", href: waUrl, target: "_blank", rel: "noopener" }, "💬 হোয়াটসঅ্যাপ")
-              )
-            ),
-            h("div", { class: "card" },
-              h("h3", { class: "sub-title" }, "যাকাত ক্যালকুলেটর (২.৫%)"),
-              h("div", { id: "zakatBox" })
+          h("div", { class: "card mt-16" },
+            h("h3", { class: "sub-title" }, "আমাদের সম্পর্কে"),
+            h("p", { class: "pre", id: "aboutText", style: "margin:0" }),
+            h("div", { class: "quick-actions" },
+              h("a", { class: "btn sm", href: S.mapUrl, target: "_blank", rel: "noopener" }, "📍 Google Maps"),
+              h("a", { class: "btn sm", href: waUrl, target: "_blank", rel: "noopener" }, "💬 হোয়াটসঅ্যাপ"),
+              h("button", { class: "btn sm", onclick: () => openIslamicWelcomePopup(false) }, "📖 আজকের ইসলামিক নোট")
             )
           )
+        ),
+
+        // New Islamic Education Section (শিক্ষা)
+        h("section", { "data-v": "edu", hidden: true },
+          h("div", { class: "section-head" }, h("h2", { class: "sec-title" }, "ইসলামিক শিক্ষা")),
+          h("div", { id: "eduBox" })
         ),
 
         // Admin Edit
@@ -2197,9 +2779,24 @@
           h("a", { href: "#dash", onclick: e => { e.preventDefault(); go("dash"); } }, "ড্যাশবোর্ড"),
           h("a", { href: "#home", onclick: e => { e.preventDefault(); go("home"); } }, "হিসাব ও রিপোর্ট"),
           h("a", { href: "#doc", onclick: e => { e.preventDefault(); go("doc"); } }, "নথি"),
-          h("a", { href: "#about", onclick: e => { e.preventDefault(); go("about"); } }, "নামাজ ও যাকাত")
+          h("a", { href: "#about", onclick: e => { e.preventDefault(); go("about"); } }, "নামাজের সময়"),
+          h("a", { href: "#edu", onclick: e => { e.preventDefault(); go("edu"); } }, "শিক্ষা")
         ),
-        h("p", { style: "margin:6px 0;font-size:0.84rem" },
+        // Tasteful collapsible demo preview switcher for special Islamic occasions
+        h("details", { class: "demo-preview-box" },
+          h("summary", {}, "🎨 বিশেষ দিনের ডিজাইন প্রিভিউ (ডেমো — ঈদ, রমজান, মিলাদুন্নবী ইত্যাদি দেখুন)"),
+          h("div", { class: "demo-preview-chips" },
+            previewItems.map(([k, lbl]) =>
+              h("button", {
+                class: "chip",
+                type: "button",
+                "aria-pressed": String((previewOccasion || "none") === k),
+                onclick: () => setOccasionPreview(k)
+              }, lbl)
+            )
+          )
+        ),
+        h("p", { style: "margin:8px 0 6px;font-size:0.84rem" },
           `সর্বশেষ হালনাগাদ: ${S.updated || ""}  ·  ${dataSource === "live" ? "লাইভ ডেটাবেস সংযুক্ত ✓" : isSyncing ? "ডেটাবেস যাচাই হচ্ছে…" : "ক্যাশড কপি"}`
         ),
         h("div", { id: "login" })
@@ -2223,6 +2820,17 @@
 
   /* ---------- Bootstrap & Live Supabase Sync ---------- */
   render();
+
+  // Auto-refresh live waqt status & Hijri date every 30 seconds
+  setInterval(updateLivePrayerNodes, 30000);
+
+  // Immediately greet visitor on arrival with Occasion Greeting & Daily Rotating Islamic Note
+  if (!welcomePopupShown) {
+    welcomePopupShown = true;
+    setTimeout(() => {
+      if (!document.querySelector(".mdl")) openIslamicWelcomePopup(false);
+    }, 350);
+  }
 
   (async () => {
     if (!sb) { isSyncing = false; dataSource = "offline"; render(); return; }
