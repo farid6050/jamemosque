@@ -3292,14 +3292,209 @@ footer.site-footer {
 }
 
 @media (max-width: 680px) {
+  html, body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  .app-shell {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-x: clip;
+  }
+
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .brand-mini {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .brand-mini-text strong,
+  .brand-mini-text span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .topbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+
   .topbar .prayer-chip {
     width: 100%;
-    justify-content: center;
-    text-align: center;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    justify-content: flex-start;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+    padding: 7px 12px;
   }
+
+  .topbar .prayer-chip span.pc-label {
+    display: inline;
+    font-size: 0.82rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .adm,
+  .adm-grid,
+  .card,
+  .section-head,
+  .nav-wrap,
+  main,
+  section {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .adm input,
+  .adm select,
+  .adm textarea {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
   .gallery-grid {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 10px;
   }
 }
+
+/* ---------- Date Picker Input ---------- */
+.date-picker-in {
+  width: 100%;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+/* ---------- Compact 1-Page Monthly A4 Report Layout ---------- */
+.rpt-detail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.rpt-compact .rpt-header {
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+
+.rpt-compact .rpt-header h1 {
+  font-size: 16pt;
+}
+
+.rpt-compact .rpt-header p {
+  font-size: 8.6pt;
+}
+
+.rpt-compact .rpt-title-band {
+  margin: 4px 0 6px;
+}
+
+.rpt-compact .rpt-title-band h2 {
+  font-size: 11.5pt;
+}
+
+.rpt-compact .rpt-kpis {
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+
+.rpt-compact .rpt-kpi {
+  padding: 5px 6px;
+}
+
+.rpt-compact .rpt-kpi small {
+  font-size: 7.8pt;
+}
+
+.rpt-compact .rpt-kpi b {
+  font-size: 10.2pt;
+}
+
+.rpt-compact h3 {
+  margin: 8px 0 4px;
+  font-size: 9.6pt;
+}
+
+.rpt-compact table {
+  margin: 3px 0 6px;
+  font-size: 8.2pt;
+}
+
+.rpt-compact th,
+.rpt-compact td {
+  padding: 3px 5px;
+}
+
+.rpt-compact .rpt-sign-row {
+  margin-top: 18px;
+}
+
+.rpt-compact .rpt-sign-gap {
+  height: 32px;
+}
+
+.rpt-compact .rpt-sign-box img {
+  max-height: 44px;
+}
+
+.rpt-compact .rpt-footer {
+  margin-top: 10px;
+  padding-top: 5px;
+  font-size: 7.5pt;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 8mm 9mm;
+  }
+
+  .rpt-compact {
+    line-height: 1.32 !important;
+  }
+
+  .rpt-compact .rpt-detail-grid,
+  .rpt-compact .rpt-summary-grid {
+    gap: 8px !important;
+  }
+
+  .rpt-compact .rpt-header,
+  .rpt-compact .rpt-kpis,
+  .rpt-compact .rpt-sign-row,
+  .rpt-compact .rpt-footer {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+@media (max-width: 680px) {
+  .rpt-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 

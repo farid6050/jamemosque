@@ -412,18 +412,9 @@
   }
 
   function ALL() {
-    const base = S.entries.map((e, i) => cleanEntry(e, i, false));
-    const by = new Map();
-    S.pays.forEach(p => {
-      const cur = by.get(p.date) || { sum: 0, count: 0 };
-      cur.sum += Number(p.amount) || 0;
-      cur.count++;
-      by.set(p.date, cur);
-    });
-    const extra = [...by].map(([d, { sum, count }]) =>
-      cleanEntry([d, "i", MEMBER_LABEL, sum, bn(count) + " জন"], -1, true)
-    );
-    return base.concat(extra);
+    // Member monthly payments (S.pays) are held separately by collectors (e.g. Muazzin/Ershadul)
+    // and must NOT be added directly to the main mosque balance until handed over and recorded in S.entries.
+    return S.entries.map((e, i) => cleanEntry(e, i, false));
   }
 
   function groupCats(rows) {
@@ -1304,11 +1295,11 @@
     const balEl = $("balStrip");
     if (balEl) {
       balEl.replaceChildren(
-        h("div", { class: "bal-cell" }, h("small", {}, "আগের জের"), h("b", {}, fmt(opening))),
+        h("div", { class: "bal-cell" }, h("small", {}, "আগের জমা"), h("b", {}, fmt(opening))),
         h("div", { class: "bal-cell in" }, h("small", {}, "মোট আয়"), h("b", {}, fmt(I))),
         h("div", { class: "bal-cell out" }, h("small", {}, "মোট ব্যয়"), h("b", {}, fmt(O))),
         h("div", { class: "bal-cell" }, h("small", {}, "চলতি নিট"), h("b", { style: NET < 0 ? "color:var(--red)" : "color:var(--blue)" }, (NET > 0 ? "+" : "") + fmt(NET))),
-        h("div", { class: "bal-cell closing" }, h("small", {}, "সমাপনী জের"), h("b", {}, fmt(CLOSING)))
+        h("div", { class: "bal-cell closing" }, h("small", {}, "বর্তমান জমা (ব্যালেন্স)"), h("b", {}, fmt(CLOSING)))
       );
     }
 
@@ -1506,25 +1497,30 @@
   }
 
   function buildReportNode(info) {
+    const isMonthly = info.scope === "month" || info.scope === "week";
     const inc = info.rows.filter(e => e.type === "i");
     const out = info.rows.filter(e => e.type !== "i");
     const I = tot(inc), O = tot(out), NET = I - O, CLOSING = (info.opening || 0) + NET;
 
-    const sInc = info.sumRows.filter(e => e.type === "i");
-    const sSal = info.sumRows.filter(e => e.type === "s");
-    const sExp = info.sumRows.filter(e => e.type === "e");
+    // For monthly/weekly reports, summarize that period's own categories so everything fits cleanly on 1 A4 page.
+    const sumSource = isMonthly ? info.rows : info.sumRows;
+    const sInc = sumSource.filter(e => e.type === "i");
+    const sSal = sumSource.filter(e => e.type === "s");
+    const sExp = sumSource.filter(e => e.type === "e");
     const sI = tot(sInc), sO = tot(sSal) + tot(sExp);
 
     const incG = groupCats(sInc).map(g => [g.label, fmt(g.amount)]);
     const expG = groupCats(sSal).map(g => ["বেতন — " + g.label, fmt(g.amount)]).concat(groupCats(sExp).map(g => [g.label, fmt(g.amount)]));
 
     const ms = new Map();
-    info.sumRows.forEach(e => {
-      const k = e.date.slice(0, 7);
-      const v = ms.get(k) || [0, 0];
-      v[e.type === "i" ? 0 : 1] += e.amount;
-      ms.set(k, v);
-    });
+    if (!isMonthly) {
+      info.sumRows.forEach(e => {
+        const k = e.date.slice(0, 7);
+        const v = ms.get(k) || [0, 0];
+        v[e.type === "i" ? 0 : 1] += e.amount;
+        ms.set(k, v);
+      });
+    }
     const mrows = [...ms].sort((a, b) => a[0].localeCompare(b[0])).map(([k, [a, b]]) => [label.month(k), fmt(a), fmt(b), fmt(a - b)]);
 
     const header = h("div", { class: "rpt-header" },
@@ -1535,10 +1531,10 @@
     );
 
     const kpis = h("div", { class: "rpt-kpis" },
-      h("div", { class: "rpt-kpi" }, h("small", {}, "আগের জের"), h("b", {}, fmt(info.opening || 0))),
+      h("div", { class: "rpt-kpi" }, h("small", {}, "আগের জমা"), h("b", {}, fmt(info.opening || 0))),
       h("div", { class: "rpt-kpi" }, h("small", {}, "মোট আয়"), h("b", {}, fmt(I))),
       h("div", { class: "rpt-kpi out" }, h("small", {}, "মোট ব্যয়"), h("b", {}, fmt(O))),
-      h("div", { class: "rpt-kpi bal" }, h("small", {}, "সমাপনী জের"), h("b", {}, fmt(CLOSING)))
+      h("div", { class: "rpt-kpi bal" }, h("small", {}, "বর্তমান জমা (ব্যালেন্স)"), h("b", {}, fmt(CLOSING)))
     );
 
     const signRow = h("div", { class: "rpt-sign-row" },
@@ -1559,52 +1555,41 @@
       h("span", {}, "অনলাইন যাচাইকৃত কপি · বাইতুস সালাম জামে মসজিদ")
     );
 
-    return h("div", { class: "rpt-doc" },
+    return h("div", { class: "rpt-doc" + (isMonthly ? " rpt-compact" : "") },
       header,
       h("div", { class: "rpt-title-band" },
         h("h2", {}, info.heading),
         info.range ? h("p", {}, info.range) : ""
       ),
       kpis,
-      h("h3", {}, info.sumTitle),
+      h("h3", {}, isMonthly ? "খাতওয়ারি সারসংক্ষেপ" : info.sumTitle),
       h("div", { class: "rpt-summary-grid" },
         rptTable(["আয়ের খাত", "টাকা"], incG, ["মোট আয়", fmt(sI)], [1]),
         rptTable(["ব্যয়ের খাত (বেতন ও অন্যান্য)", "টাকা"], expG, ["মোট ব্যয়", fmt(sO)], [1])
       ),
-      rptTable(["মাস", "আয়", "ব্যয়", "নিট জমা"], mrows, ["মোট", fmt(sI), fmt(sO), fmt(sI - sO)], [1, 2, 3]),
-      h("h3", {}, info.detTitle + " — আয়"),
-      rptTable(["তারিখ", "খাত ও বিবরণ", "টাকা"], inc.map(e => [dmy(P(e.date)), e.cat + (e.note ? " (" + e.note + ")" : ""), fmt(e.amount)]), ["", "মোট আয়", fmt(I)], [2]),
-      h("h3", {}, info.detTitle + " — ব্যয় (বেতন ও অন্যান্য)"),
-      rptTable(["তারিখ", "খাত ও বিবরণ", "টাকা"], out.map(e => [dmy(P(e.date)), e.cat + (e.note ? " (" + e.note + ")" : ""), fmt(e.amount)]), ["", "মোট ব্যয়", fmt(O)], [2]),
+      !isMonthly && mrows.length > 1
+        ? rptTable(["মাস", "আয়", "ব্যয়", "নিট জমা"], mrows, ["মোট", fmt(sI), fmt(sO), fmt(sI - sO)], [1, 2, 3])
+        : "",
+      isMonthly
+        ? h("div", { class: "rpt-detail-grid" },
+            h("div", {},
+              h("h3", {}, "আয়ের বিস্তারিত"),
+              rptTable(["তারিখ", "বিবরণ", "টাকা"], inc.map(e => [dmy(P(e.date)), e.cat + (e.note ? " (" + e.note + ")" : ""), fmt(e.amount)]), ["", "মোট", fmt(I)], [2])
+            ),
+            h("div", {},
+              h("h3", {}, "ব্যয়ের বিস্তারিত"),
+              rptTable(["তারিখ", "বিবরণ", "টাকা"], out.map(e => [dmy(P(e.date)), e.cat + (e.note ? " (" + e.note + ")" : ""), fmt(e.amount)]), ["", "মোট", fmt(O)], [2])
+            )
+          )
+        : [
+            h("h3", {}, info.detTitle + " — আয়"),
+            rptTable(["তারিখ", "খাত ও বিবরণ", "টাকা"], inc.map(e => [dmy(P(e.date)), e.cat + (e.note ? " (" + e.note + ")" : ""), fmt(e.amount)]), ["", "মোট আয়", fmt(I)], [2]),
+            h("h3", {}, info.detTitle + " — ব্যয় (বেতন ও অন্যান্য)"),
+            rptTable(["তারিখ", "খাত ও বিবরণ", "টাকা"], out.map(e => [dmy(P(e.date)), e.cat + (e.note ? " (" + e.note + ")" : ""), fmt(e.amount)]), ["", "মোট ব্যয়", fmt(O)], [2])
+          ],
       signRow,
       footer
     );
-  }
-
-  function standaloneDocHtml(title, innerHtml) {
-    const css = `
-      body{font-family:'Noto Sans Bengali','Hind Siliguri',sans-serif;margin:0;padding:18px;color:#111815;line-height:1.55;background:#f4f7f5}
-      .sheet{max-width:820px;margin:0 auto;background:#fff;padding:28px 30px;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,.08)}
-      .bar{text-align:center;margin-bottom:12px}
-      .bar button{padding:10px 22px;font:inherit;font-weight:700;border:0;border-radius:999px;background:#0e5a3e;color:#fff;cursor:pointer}
-      .rpt-header{display:flex;justify-content:center;border-bottom:2.5px double #0e5a3e;padding-bottom:10px;margin-bottom:12px;text-align:center}
-      .rpt-header h1{margin:0;font-size:20pt;color:#0e5a3e}.rpt-header p{margin:2px 0 0;font-size:10pt;color:#364740}
-      .rpt-title-band{text-align:center;margin:8px 0 12px}.rpt-title-band h2{margin:0;font-size:13pt}.rpt-title-band p{margin:3px 0 0;font-size:9.5pt;color:#555}
-      .rpt-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0 14px}
-      .rpt-kpi{border:1px solid #b9c9c1;border-radius:6px;padding:8px;text-align:center;background:#f5f8f6}
-      .rpt-kpi small{display:block;font-size:8.5pt;color:#555}.rpt-kpi b{display:block;font-size:11.5pt;color:#0e5a3e}.rpt-kpi.out b{color:#a63a2a}.rpt-kpi.bal b{color:#1d5b9b}
-      h3{margin:14px 0 6px;font-size:11pt;color:#0e5a3e;border-bottom:1.5px solid #0e5a3e;padding-bottom:2px}
-      .rpt-summary-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-      table{width:100%;border-collapse:collapse;margin:6px 0 12px;font-size:9.5pt}thead{display:table-header-group}
-      th,td{border:1px solid #8fa299;padding:5px 8px;text-align:left}th{background:#e9f2ed;color:#0e3d2b}.r{text-align:right;white-space:nowrap}.tt td{background:#eef4f0;font-weight:700}
-      .rpt-sign-row{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;break-inside:avoid}
-      .rpt-sign-box{text-align:center;min-width:185px;font-size:9.5pt}.rpt-sign-box img{max-height:62px;max-width:190px;display:block;margin:0 auto 2px}.rpt-sign-gap{height:52px}
-      .rpt-sign-line{border-top:1px solid #222;padding-top:3px;font-weight:700}
-      .rpt-footer{margin-top:18px;padding-top:8px;border-top:1px dashed #9aa8a2;font-size:8.2pt;color:#555;display:flex;justify-content:space-between}
-      @page{size:A4;margin:12mm 13mm}
-      @media print{body{background:#fff;padding:0}.sheet{box-shadow:none;padding:0}.bar{display:none}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
-    `;
-    return `<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@600;700&family=Noto+Sans+Bengali:wght@400;600;700&display=swap" rel="stylesheet"><style>${css}</style></head><body><div class="bar"><button onclick="window.print()">🖨 প্রিন্ট / PDF হিসেবে সংরক্ষণ করুন</button></div><div class="sheet">${innerHtml}</div></body></html>`;
   }
 
   function openPrintPreviewModal(title, node, filenameBase, excelRows = null) {
@@ -1622,10 +1607,6 @@
           $("pa").replaceChildren(node.cloneNode(true));
           window.print();
         } }, "🖨 প্রিন্ট / PDF সংরক্ষণ"),
-        h("button", { class: "btn sm", onclick: () => {
-          dl(new Blob([standaloneDocHtml(title, node.outerHTML)], { type: "text/html;charset=utf-8" }), filenameBase + ".html");
-          toast("HTML রিপোর্ট ডাউনলোড হয়েছে ✓");
-        } }, "⬇ HTML"),
         excelRows ? h("button", { class: "btn sm", onclick: () => exportLedgerExcel(excelRows, filenameBase) }, "⬇ এক্সেল") : "",
         h("button", { class: "btn sm", onclick: close }, "✕ বন্ধ")
       )
@@ -1643,14 +1624,6 @@
     if (!info) return toast("এই সময়ে কোনো তথ্য নেই।");
     const node = buildReportNode(info);
     openPrintPreviewModal(`${S.mosque} — ${RN[scope]} হিসাব`, node, `mosque-hisab-${scope}`, info.rows);
-  }
-
-  function downloadReportHtml(scope) {
-    const info = periodInfo(scope);
-    if (!info) return toast("এই সময়ে কোনো তথ্য নেই।");
-    const node = buildReportNode(info);
-    dl(new Blob([standaloneDocHtml(`${S.mosque} - ${RN[scope]} হিসাব`, node.outerHTML)], { type: "text/html;charset=utf-8" }), `mosque-hisab-${scope}.html`);
-    toast("রিপোর্ট ডাউনলোড হয়েছে ✓");
   }
 
   function openReceiptPreview(m, mo) {
@@ -1947,12 +1920,19 @@
   const QN = q => MS[q * 3] + " – " + MS[q * 3 + 2];
 
   function askPay(m, mo) {
+    const dp = getDhakaParts(new Date());
+    const todayISO = `${dp.year}-${String(dp.month).padStart(2, "0")}-${String(dp.day).padStart(2, "0")}`;
     const am = h("input", { type: "number", inputmode: "decimal", value: String(m.monthly) });
-    const d = h("input", { type: "text", inputmode: "numeric", maxlength: "10", value: dmyStr(new Date()) });
-    modal(m.name + " — " + label.month(mo), [h("label", { class: "fl" }, "টাকা", am), h("label", { class: "fl" }, "জমার তারিখ (dd/mm/yyyy)", d)], "জমা নিন", () => {
-      const v = Number(am.value), di = parseDMY(d.value);
+    const d = h("input", { type: "date", value: todayISO });
+    modal(m.name + " — " + label.month(mo), [
+      h("label", { class: "fl" }, "টাকা", am),
+      h("label", { class: "fl" }, "জমার তারিখ (ক্যালেন্ডার থেকে বেছে নিন)", d),
+      h("p", { class: "sub-note", style: "margin:0;font-size:0.82rem" }, "নোট: এই টাকা মূল ব্যালেন্সে সরাসরি যোগ হবে না। ক্যাশিয়ার হাতে বুঝে পেলে ‘নতুন হিসাব যোগ → আয় → মাসিক চাঁদা’-তে যোগ করবেন।")
+    ], "জমা নিন", () => {
+      const v = Number(am.value);
+      const di = /^\d{4}-\d{2}-\d{2}$/.test(d.value) ? d.value : parseDMY(d.value);
       if (!(v > 0)) return "সঠিক টাকা দিন।";
-      if (!di) return "সঠিক তারিখ (dd/mm/yyyy) দিন।";
+      if (!di) return "সঠিক তারিখ দিন।";
       S.pays.push({ mid: m.id, month: mo, amount: v, date: di });
       save();
     });
@@ -2056,7 +2036,7 @@
     $("myr").replaceChildren(...ys.map(y => h("option", { value: String(y) }, yb(y))));
     $("myr").value = String(msYear);
     $("mqt").textContent = QN(msQ);
-    $("mleg").textContent = "✓ চাঁদা জমা হয়েছে" + (edit ? " · + জমা নিন · রসিদ/PDF" : "") + (edit && !S.subsPublic ? " (এখন শুধু এডমিন দেখছেন)" : "");
+    $("mleg").textContent = "✓ চাঁদা জমা হয়েছে" + (edit ? " · + জমা নিন · রসিদ/PDF" : "") + " · (মূল ব্যালেন্সে সরাসরি যোগ হয় না)" + (edit && !S.subsPublic ? " · (এখন শুধু এডমিন দেখছেন)" : "");
     $("msearch").value = mSearch;
     $("msearch").placeholder = edit ? "নাম বা মোবাইল নম্বর দিয়ে খুঁজুন" : "নাম দিয়ে খুঁজুন";
     $("msearch").oninput = () => { mSearch = $("msearch").value; memList(); };
@@ -2713,7 +2693,9 @@ create policy "gallery_admin_delete" on public.gallery
   }
 
   function entryBox() {
-    const d = h("input", { type: "text", placeholder: "dd/mm/yyyy", inputmode: "numeric", maxlength: "10", value: dmyStr(new Date()) });
+    const dp = getDhakaParts(new Date());
+    const todayISO = `${dp.year}-${String(dp.month).padStart(2, "0")}-${String(dp.day).padStart(2, "0")}`;
+    const d = h("input", { type: "date", class: "date-picker-in", value: todayISO, "aria-label": "তারিখ নির্বাচন করুন" });
     const t = h("select", {}, h("option", { value: "i" }, "আয়"), h("option", { value: "e" }, "খরচ"), h("option", { value: "s" }, "বেতন"));
     const am = h("input", { type: "number", inputmode: "decimal", placeholder: "টাকা" });
     const dyn = h("div", { class: "dyn" });
@@ -2747,8 +2729,9 @@ create policy "gallery_admin_delete" on public.gallery
     paint();
 
     const add = () => {
-      const v = Number(am.value), dateISO = parseDMY(d.value);
-      if (!dateISO || !(v > 0)) return msg("সঠিক তারিখ (dd/mm/yyyy) ও টাকা দিন।");
+      const v = Number(am.value);
+      const dateISO = /^\d{4}-\d{2}-\d{2}$/.test(d.value) ? d.value : parseDMY(d.value);
+      if (!dateISO || !(v > 0)) return msg("সঠিক তারিখ ও টাকা দিন।");
       if (t.value === "s") {
         if (!st.pick) return msg("স্টাফ বেছে নিন।");
         S.entries.push([dateISO, "s", st.pick.role, v, st.pick.name]);
@@ -2766,7 +2749,12 @@ create policy "gallery_admin_delete" on public.gallery
       save();
     };
 
-    return h("div", { class: "adm" }, h("b", {}, "➕ নতুন হিসাব যোগ"), d, t, dyn, am, h("button", { class: "pri", onclick: add }, "হিসাব যোগ করুন"));
+    return h("div", { class: "adm" },
+      h("b", {}, "➕ নতুন হিসাব যোগ"),
+      h("label", { class: "fl" }, "তারিখ (ক্যালেন্ডার থেকে বেছে নিন)", d),
+      t, dyn, am,
+      h("button", { class: "pri", onclick: add }, "হিসাব যোগ করুন")
+    );
   }
 
   function formBlock(title, specs, fn, btn = "যোগ করুন") {
@@ -3076,8 +3064,7 @@ create policy "gallery_admin_delete" on public.gallery
                 h("div", { class: "export-tile" },
                   h("div", {}, h("strong", {}, t), h("div", { class: "nm" }, sub)),
                   h("div", { class: "export-tile-btns" },
-                    h("button", { class: "btn sm primary pill", onclick: () => openReportPreview(sc) }, "🖨 প্রিন্ট / PDF"),
-                    h("button", { class: "btn sm", onclick: () => downloadReportHtml(sc) }, "⬇ HTML")
+                    h("button", { class: "btn sm primary pill", onclick: () => openReportPreview(sc) }, "🖨 প্রিন্ট / PDF")
                   )
                 )
               )
@@ -3241,16 +3228,22 @@ create policy "gallery_admin_delete" on public.gallery
   setInterval(updateLiveClock, 1000);
   setInterval(updateLivePrayerNodes, 30000);
 
-  // Immediately greet visitor on arrival with Occasion Greeting & Daily Rotating Islamic Note
-  if (!welcomePopupShown) {
+  const maybeShowWelcomePopup = () => {
+    if (welcomePopupShown || edit) return;
     welcomePopupShown = true;
     setTimeout(() => {
-      if (!document.querySelector(".mdl")) openIslamicWelcomePopup(false);
+      if (!edit && !document.querySelector(".mdl")) openIslamicWelcomePopup(false);
     }, 350);
-  }
+  };
 
   (async () => {
-    if (!sb) { isSyncing = false; dataSource = "offline"; render(); return; }
+    if (!sb) {
+      isSyncing = false;
+      dataSource = "offline";
+      render();
+      maybeShowWelcomePopup();
+      return;
+    }
     try {
       const [r, sess] = await Promise.all([
         sb.from("site").select("data").eq("id", 1).maybeSingle(),
@@ -3268,6 +3261,7 @@ create policy "gallery_admin_delete" on public.gallery
       if (sess.data && sess.data.session) edit = true;
       render();
       loadGalleryRemote(true);
+      maybeShowWelcomePopup();
     } catch (_) {
       isSyncing = false;
       dataSource = "offline";
@@ -3276,6 +3270,7 @@ create policy "gallery_admin_delete" on public.gallery
         ban.hidden = false;
         ban.textContent = "ইন্টারনেট বা সার্ভার সংযোগে সমস্যা হয়েছে — সংরক্ষিত সর্বশেষ হিসাব দেখানো হচ্ছে।";
       }
+      maybeShowWelcomePopup();
     }
   })();
 })();
